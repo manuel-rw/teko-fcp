@@ -33,13 +33,25 @@ class UserStore:
     def __init__(self, path: str | Path):
         self.path = Path(path)
         self._users: dict[str, dict[str, str]] = {}
+        self._seen: tuple[int, int] | None = None  # (mtime_ns, size) when last read
         self._fake_key = secrets.token_bytes(16)
-        if self.path.exists():
+        self._reload()
+
+    def _reload(self) -> None:
+        """Re-read the file if another UserStore or process changed it, e.g. a
+        GUI 'Add user...' dialog or `fcp.py --add-user` while a server runs."""
+        try:
+            st = self.path.stat()
+        except FileNotFoundError:
+            return
+        if (st.st_mtime_ns, st.st_size) != self._seen:
             self._users = json.loads(self.path.read_text(encoding="utf-8"))
+            self._seen = (st.st_mtime_ns, st.st_size)
 
     def add_user(self, username: str, password: str) -> None:
         if not username or not password:
             raise ValueError("username and password must be non-empty")
+        self._reload()  # don't save over users someone else just added
         salt = secrets.token_hex(16)
         self._users[username] = {"salt": salt, "hash": login_key(password, salt)}
         self._save()
@@ -47,17 +59,20 @@ class UserStore:
     def salt(self, username: str) -> str:
         """The user's salt. Unknown users get a stable fake one, so a login
         challenge does not reveal which usernames exist."""
+        self._reload()
         entry = self._users.get(username)
         if entry:
             return entry["salt"]
         return hmac.new(self._fake_key, username.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
 
     def verify(self, username: str, nonce: str, proof: str) -> bool:
+        self._reload()
         entry = self._users.get(username)
         return bool(entry) and hmac.compare_digest(
             auth_proof(entry["hash"], nonce).encode(), proof.encode("utf-8"))
 
     def usernames(self) -> list[str]:
+        self._reload()
         return sorted(self._users)
 
     def _save(self) -> None:

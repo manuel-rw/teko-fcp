@@ -348,6 +348,15 @@ class TestServerClientEndToEnd(unittest.TestCase):
         self.assertEqual(len(salt_for("nobody")), len(salt_for("demo")))
         raw.close()
 
+    def test_user_added_elsewhere_can_log_in_without_restart(self):
+        """Regression: the Qt/GTK 'Add user...' dialogs and `fcp.py --add-user`
+        in another terminal write users.json through their own UserStore; the
+        running server kept its stale copy and said 'invalid credentials'."""
+        UserStore(self.users.path).add_user("alice", "pw")
+        client = FCPClient("127.0.0.1", self.port, timeout=2.0)
+        self.assertEqual(client.authenticate("alice", "pw"), "alice")
+        client.close()
+
     def test_wrong_password_rejected(self):
         with self.assertRaises(ClientError):
             self.client.authenticate("demo", "nope")

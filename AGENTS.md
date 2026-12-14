@@ -1,15 +1,15 @@
 # AGENTS.md — working with the teko-fcp repository
 
 FCP (File Copy Protocol): a proprietary UDP-based P2P file transfer protocol in
-pure Python (stdlib only). One TUI (`python fcp.py`) serves both hosts; the Host B
+pure Python (stdlib only). One TUI (`python fcp.py`) serves both roles; the Server
 server is a reusable library in `fcp/server.py`, the CLI in `fcp/tui.py` is the
 only UI implementation.
 
 ## Rules for agents
 
 - **Stdlib only for the core.** `fcp/` and `fcp.py` use no third-party packages and
-  must run on Windows and Linux. The Qt6 desktop client in `clients/qt6/` is the
-  only place with a dependency (PySide6, see `clients/qt6/requirements.txt`).
+  must run on Windows and Linux. The GTK desktop client in `clients/gtk/` uses
+  system packages (python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1), no pip dependency.
 - **Library vs. CLI:** never put UI code (`input`/`print` dialogs) into
   `fcp/server.py`, `fcp/client.py`, `fcp/transfer.py`, `fcp/protocol.py`,
   `fcp/users.py`. UI lives only in `fcp/tui.py` / `fcp.py`. The server gets its
@@ -37,7 +37,7 @@ fcp/transfer.py   sliding-window UDP sender + ChunkAssembler (order + SHA-256)
 fcp/protocol.py   packet codec (magic FCP1, CRC32), chunking, hashing
 fcp/users.py      UserStore: salted sha256(password) hashes in users.json
 tests/            unittest suite incl. loopback end-to-end tests
-clients/qt6/       PySide6 desktop app (Linux): Server tab + Client tab, reuses fcp/
+clients/gtk/       GTK4 + libadwaita desktop app (Linux/GNOME): Server dialog + closable client tabs, reuses fcp/
 ```
 
 ## Common tasks
@@ -45,5 +45,5 @@ clients/qt6/       PySide6 desktop app (Linux): Server tab + Client tab, reuses 
 - Add a message type: extend `MessageType` + dispatch in `FCPServer._dispatch`,
   update README packet docs and Mermaid diagrams.
 - Change chunk size: `fcp/protocol.py` `CHUNK_SIZE` (keep under MTU minus header).
-- Run a manual two-host test: start `python fcp.py` twice (server on Host B with
-  option 1, client on Host A with options 2–4), or use the loopback tests.
+- Run a manual two-process test: start `python fcp.py` twice (server on Server with
+  option 1, client on Client with options 2–4), or use the loopback tests.

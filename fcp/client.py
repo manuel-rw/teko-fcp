@@ -1,4 +1,4 @@
-"""FCP client library (Host A role).
+"""FCP client library (Client role).
 
 Reusable, UI-free wrapper around a UDP socket speaking FCP to a peer::
 

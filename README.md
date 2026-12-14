@@ -1,12 +1,12 @@
 # FCP — File Copy Protocol
 
 A proprietary **UDP-based P2P protocol** written in pure Python (stdlib only) that
-copies files from **Host A** to **Host B**. Files are split into small chunks that
+copies files from **Client** to **Server**. Files are split into small chunks that
 are sent with high throughput, every chunk is protected by a CRC32 checksum, chunks
 are validated for **order** (sequence numbers) and **integrity**, and the reassembled
 file is verified with a **SHA-256** digest on both the sender and the receiver.
 
-Both hosts run the **same TUI client** (`python fcp.py`); Host B additionally runs the
+Both hosts run the **same TUI client** (`python fcp.py`); Server additionally runs the
 server role inside that TUI and approves incoming transfers in a dialog window.
 Works on **Windows and Linux**. Received files land in `~/Downloads` by default.
 
@@ -18,7 +18,7 @@ cd teko-fcp
 python fcp.py --add-user demo:demo123     # create a user account (once)
 ```
 
-On **Host B** (receiver):
+On **Server** (receiver):
 
 ```bash
 python fcp.py
@@ -26,7 +26,7 @@ python fcp.py
 # every incoming transfer shows an approval dialog [y/N]
 ```
 
-On **Host A** (sender):
+On **Client** (sender):
 
 ```bash
 python fcp.py
@@ -40,29 +40,17 @@ python fcp.py
 
 ## GTK desktop client (Linux, GNOME/Adwaita)
 
-A native **GTK 4 + libadwaita** app lives in [`clients/gtk`](clients/gtk/README.md)
-— real GNOME styling, no custom theme. The server (Host B) auto-starts and is
-managed from a dialog opened via the `Server: ON :port` button in the bottom
-bar; incoming transfers are approved with an `Adw.AlertDialog`. Remote servers
-open as closable tabs (`Adw.TabView`) via the `+` tab:
+The native GTK 4 + libadwaita app in [`clients/gtk`](clients/gtk/README.md) is
+the desktop client — real GNOME styling, no custom theme. The server auto-starts
+and is managed from a dialog opened via the `Server: ON :port` button in the
+bottom bar (with a connected-users count and dialog next to it); incoming
+transfers are approved with an `Adw.AlertDialog`. Remote servers open as
+closable tabs via the `+` button in the tab strip (GNOME Terminal style):
 
 ```bash
 sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1
 cd clients/gtk
 python3 fcp_gtk.py
-```
-
-## Qt6 desktop client (Linux)
-
-A PySide6 desktop app lives in [`clients/qt6`](clients/qt6/README.md) — one app
-with a **Server (Host B)** tab (approval dialog for incoming transfers) and a
-**Client (Host A)** tab (authenticate, list, send with progress bar). It reuses
-the same `fcp` core library:
-
-```bash
-cd clients/qt6
-pip install -r requirements.txt
-python main.py
 ```
 
 ## How it works
@@ -85,8 +73,8 @@ Chunks use `seq`/`total` for ordering; control messages use `session_id`.
 ```mermaid
 sequenceDiagram
     autonumber
-    participant A as Host A (sender)
-    participant B as Host B (receiver)
+    participant A as Client (sender)
+    participant B as Server (receiver)
     A->>B: AUTH (username, sha256(password))
     B->>A: AUTH_OK (session_id)
     A->>B: LIST_REQ
@@ -107,14 +95,14 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
-    F[file on Host A] --> C[chunk into 1400 B chunks]
+    F[file on Client] --> C[chunk into 1400 B chunks]
     C --> S[sliding-window UDP sender]
     S -->|CHUNK seq, CRC32| N((network))
     N --> R[receiver: drop corrupt, buffer out-of-order]
     R -->|CHUNK_ACK| S
     R --> W[write chunks in seq order]
     W --> V[SHA-256 of reassembled file]
-    V -->|match| D[~/Downloads on Host B]
+    V -->|match| D[~/Downloads on Server]
     V -->|mismatch| X[discard + ERROR]
 ```
 
@@ -126,9 +114,9 @@ max 10 retries), so packet loss does not stall the transfer.
 | path | purpose |
 |---|---|
 | `fcp.py` | CLI entry point (`python fcp.py`) |
-| `fcp/tui.py` | the single TUI used by both hosts |
-| `fcp/server.py` | reusable Host B server **library** (no UI; inject an `approve` callback) |
-| `fcp/client.py` | reusable Host A client library |
+| `fcp/tui.py` | the single TUI used by both roles |
+| `fcp/server.py` | reusable Server server **library** (no UI; inject an `approve` callback) |
+| `fcp/client.py` | reusable Client client library |
 | `fcp/transfer.py` | chunked UDP transfer engine (window, ACKs, retransmission, reassembly) |
 | `fcp/protocol.py` | wire format, packet codec, checksums, chunking |
 | `fcp/users.py` | salted password user store |

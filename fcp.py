@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""FCP - File Copy Protocol: single TUI entry point for Host A and Host B.
+"""FCP - File Copy Protocol: single TUI entry point for Client and Server.
 
 Usage:
     python fcp.py                     # start the TUI
     python fcp.py --port 6000         # default port for server/client prompts
     python fcp.py --add-user demo:demo123   # add a user to users.json and exit
 
-Host B (receiver):  start the server (menu option 1) and approve incoming
+Server (receiver):  start the server (menu option 1) and approve incoming
                      transfers in the dialog. Files land in ~/Downloads.
-Host A (sender):    connect + authenticate (option 2), list remote files
+Client (sender):    connect + authenticate (option 2), list remote files
                    (option 3), send a file (option 4).
 """
 

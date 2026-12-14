@@ -1,4 +1,4 @@
-"""FCP server library (Host B role).
+"""FCP server library (Server role).
 
 This module is a reusable library with no UI of its own.  Embed it in any
 application and supply an ``approve`` callback to decide whether incoming
@@ -84,6 +84,11 @@ class FCPServer:
     @property
     def running(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
+
+    def connected_users(self) -> list[str]:
+        """Usernames with a currently valid session."""
+        with self._lock:
+            return sorted(set(self._sessions.values()))
 
     @property
     def address(self) -> tuple[str, int]:

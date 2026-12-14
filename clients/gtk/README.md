@@ -3,11 +3,11 @@
 Native **GTK 4 + libadwaita** desktop client for the FCP protocol — real GNOME
 styling, no custom theme needed. One app, both roles:
 
-- The **server (Host B) auto-starts**; click the **`Server: ON :5000` button in
+- The **server (Server) auto-starts**; click the **`Server: ON :5000` button in
   the bottom bar** to open the server dialog (settings, start/stop, add user,
   log). Incoming transfers pop an **Adw.AlertDialog** for approval; received
   files go to `~/Downloads`.
-- **Remote servers open as closable tabs** (Adw.TabView) via the `+` tab:
+- **Remote servers open as closable tabs** (Adw.TabView) via the `+` button:
   connect + authenticate, list the remote files, send a file with a progress
   bar, or disconnect.
 

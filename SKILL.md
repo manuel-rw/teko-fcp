@@ -6,10 +6,10 @@ protocol, the transfer engine, the server/client libraries, the TUI, or the docs
 ## What FCP is
 
 A proprietary UDP-based P2P protocol (pure Python stdlib, Windows + Linux) that
-copies files from Host A to Host B. Files are chunked (1400 B), each chunk carries
+copies files from Client to Server. Files are chunked (1400 B), each chunk carries
 a CRC32 checksum and a sequence number, the receiver ACKs every chunk and the sender
 retransmits on timeout (sliding window of 16), and the reassembled file is verified
-with SHA-256 on both sides. Both hosts run the same TUI (`python fcp.py`); Host B
+with SHA-256 on both sides. Both hosts run the same TUI (`python fcp.py`); Server
 approves incoming transfers in a dialog, files land in `~/Downloads`.
 
 ## Key invariants (do not break)
@@ -40,7 +40,7 @@ approves incoming transfers in a dialog, files land in `~/Downloads`.
 
 ```bash
 python fcp.py --add-user demo:demo123   # create account
-python fcp.py                            # TUI (both hosts use this)
+python fcp.py                            # TUI (both roles use this)
 python -m unittest discover -s tests -v  # test suite
 ```
 

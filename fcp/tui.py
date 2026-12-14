@@ -1,7 +1,7 @@
 """FCP terminal UI (TUI).
 
-One single TUI is used on both hosts: Host A uses it to connect, authenticate,
-list remote files and send files; Host B uses the very same TUI to run the
+One single TUI is used on both roles: Client uses it to connect, authenticate,
+list remote files and send files; Server uses the very same TUI to run the
 server and approve incoming transfers in a dialog.  Pure stdlib, works on
 Windows and Linux.
 
@@ -183,7 +183,7 @@ class TUI:
         else:
             client_state = _paint("not connected", "red")
         print()
-        print(f"  server (Host B) {server_state}   client (Host A) {client_state}")
+        print(f"  server (Server) {server_state}   client (Client) {client_state}")
         print("  1) start server (share files, receive transfers)")
         print("  2) connect to a host and authenticate")
         print("  3) list files on the connected host")

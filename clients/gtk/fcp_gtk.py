@@ -5,9 +5,9 @@ Run on a GNOME Linux desktop:
     sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1
     python3 fcp_gtk.py
 
-One app, both roles: the server (Host B) auto-starts and is managed from a
+One app, both roles: the server (Server) auto-starts and is managed from a
 dialog opened via the "Server: ON/OFF" button in the bottom bar; incoming
-transfers are approved with an Adw.AlertDialog.  Remote servers (Host A)
+transfers are approved with an Adw.AlertDialog.  Remote servers (Client)
 open as closable tabs (Adw.TabView) via the "+" tab.
 
 Reuses the core library from the repository root (../../fcp).
@@ -75,7 +75,7 @@ class ApprovalBridge:
 
 
 class ServerDialog:
-    """Host B server management dialog (opened from the status button).
+    """Server server management dialog (opened from the status button).
 
     Wraps an Adw.Dialog (Adw.Dialog is not subclassable via PyGObject here).
     """
@@ -88,7 +88,7 @@ class ServerDialog:
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=12,
                       margin_bottom=12, margin_start=12, margin_end=12)
-        box.append(Gtk.Label(label="FCP Server (Host B)", css_classes=["title-2"],
+        box.append(Gtk.Label(label="FCP Server (Server)", css_classes=["title-2"],
                              halign=Gtk.Align.START))
         grid = Gtk.Grid(column_spacing=8, row_spacing=8)
         self.port = Gtk.SpinButton.new_with_range(1024, 65535, 1)
@@ -166,6 +166,50 @@ class ServerDialog:
         return self.dialog
 
 
+class UsersDialog:
+    """Dialog listing the users currently connected to the server."""
+
+    def __init__(self, app: "FcpApp"):
+        self.app = app
+        self.dialog = Adw.Dialog()
+        self.dialog.set_content_width(320)
+        self.dialog.set_content_height(300)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8,
+                      margin_top=12, margin_bottom=12, margin_start=12, margin_end=12)
+        box.append(Gtk.Label(label="Connected users", css_classes=["title-2"],
+                             halign=Gtk.Align.START))
+        self.listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        self.listbox.add_css_class("boxed-list")
+        box.append(self.listbox)
+        self.dialog.set_child(box)
+        self._timer = None
+        self.dialog.connect("closed", self._on_closed)
+
+    def present(self, parent) -> None:
+        self._refresh()
+        self._timer = GLib.timeout_add(500, self._refresh)
+        self.dialog.present(parent)
+
+    def _on_closed(self, *_):
+        if self._timer is not None:
+            GLib.source_remove(self._timer)
+            self._timer = None
+
+    def _refresh(self) -> bool:
+        server = self.app.server
+        users = server.connected_users() if server and server.running else []
+        while (row := self.listbox.get_first_child()) is not None:
+            self.listbox.remove(row)
+        if not users:
+            self.listbox.append(Gtk.Label(label="no users connected",
+                                         css_classes=["dim-label"],
+                                         margin_top=6, margin_bottom=6, margin_start=8))
+        for u in users:
+            self.listbox.append(Gtk.Label(label=u, halign=Gtk.Align.START,
+                                           margin_top=6, margin_bottom=6, margin_start=8))
+        return GLib.SOURCE_CONTINUE
+
+
 class ServerConnectionTab(Gtk.Box):
     """One tab per remote server: connect, list files, send a file."""
 
@@ -208,6 +252,7 @@ class ServerConnectionTab(Gtk.Box):
         self.files.add_css_class("boxed-list")
         self.append(self.files)
         self.progress = Gtk.ProgressBar()
+        self.progress.set_visible(False)  # only shown while connected
         self.append(self.progress)
         self.status = Gtk.Label(label="not connected", halign=Gtk.Align.START)
         self.append(self.status)
@@ -236,6 +281,7 @@ class ServerConnectionTab(Gtk.Box):
         self.send_btn.set_sensitive(True)
         self.disconnect_btn.set_sensitive(True)
         self.connect_btn.set_sensitive(False)
+        self.progress.set_visible(True)
 
     def on_list(self, *_):
         if not self.client or not self.client.session_id:
@@ -293,7 +339,7 @@ class ServerConnectionTab(Gtk.Box):
 
     def on_disconnect(self, *_):
         self.disconnect()
-        self.page.set_title("new server")
+        self.page.set_title("new client")
 
     def disconnect(self) -> None:
         if self.client:
@@ -304,6 +350,7 @@ class ServerConnectionTab(Gtk.Box):
         self.send_btn.set_sensitive(False)
         self.disconnect_btn.set_sensitive(False)
         self.progress.set_fraction(0.0)
+        self.progress.set_visible(False)
         while (row := self.files.get_first_child()) is not None:
             self.files.remove(row)
         self.status.set_label("disconnected")
@@ -324,44 +371,46 @@ class MainWindow(Adw.ApplicationWindow):
         self.tabview.connect("close-page", self.on_close_page)
         self.tabbar = Adw.TabBar()
         self.tabbar.set_view(self.tabview)
-        toolbar.add_top_bar(self.tabbar)
+        # GNOME Terminal style: tab strip with a "+" button at its right end
+        tabstrip = Gtk.Box(spacing=0)
+        tabstrip.append(self.tabbar)
+        self.plus_btn = Gtk.Button(icon_name="list-add-symbolic", valign=Gtk.Align.CENTER)
+        self.plus_btn.set_tooltip_text("New client connection")
+        self.plus_btn.connect("clicked", lambda *_: self.add_connection_tab())
+        tabstrip.append(self.plus_btn)
+        toolbar.add_top_bar(tabstrip)
 
         self.toast_overlay = Adw.ToastOverlay()
         self.toast_overlay.set_child(self.tabview)
         toolbar.set_content(self.toast_overlay)
 
         bottom = Gtk.Box(spacing=8, margin_top=4, margin_bottom=4, margin_start=8, margin_end=8)
+        self.users_btn = Gtk.Button(label="0 users")
+        self.users_btn.set_tooltip_text("Show connected users")
+        self.users_btn.connect("clicked", lambda *_: UsersDialog(self.app).present(self))
         self.server_btn = Gtk.Button(label="Server: OFF")
         self.server_btn.connect("clicked", lambda *_: self.app.server_dialog.present(self))
-        bottom.append(Gtk.Label(label="ready", halign=Gtk.Align.START, hexpand=True))
+        bottom.append(self.users_btn)
         bottom.append(self.server_btn)
         toolbar.add_bottom_bar(bottom)
 
         self.set_content(toolbar)
-        self.add_connection_tab(new_tab=True)
+        self.add_connection_tab()
 
-    def add_connection_tab(self, new_tab: bool = False):
-        if new_tab:
-            box = Gtk.Box(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
-            btn = Gtk.Button(label="New server connection...")
-            btn.add_css_class("suggested-action")
-            btn.connect("clicked", lambda *_: self.add_connection_tab())
-            box.append(btn)
-            page = self.tabview.append(box)
-            page.set_title("+")
-            return box
+    def add_connection_tab(self):
         tab = ServerConnectionTab(self.app, None)
         page = self.tabview.append(tab)
         tab.page = page
-        page.set_title("new server")
+        page.set_title("new client")
         self.tabview.set_selected_page(page)
         return tab
 
     def on_close_page(self, view, page) -> bool:
         widget = page.get_child()
-        if isinstance(widget, ServerConnectionTab) and not page.get_title() == "+":
+        if isinstance(widget, ServerConnectionTab):
             widget.disconnect()
-        return True  # allow the close
+        view.close_page_finish(page, True)  # actually remove the page
+        return False
 
     def toast(self, msg: str) -> None:
         self.toast_overlay.add_toast(Adw.Toast(title=msg))
@@ -374,6 +423,12 @@ class MainWindow(Adw.ApplicationWindow):
         else:
             self.server_btn.add_css_class("destructive-action")
             self.server_btn.remove_css_class("success")
+        self.update_users_count()
+
+    def update_users_count(self) -> None:
+        server = self.app.server
+        n = len(server.connected_users()) if server and server.running else 0
+        self.users_btn.set_label(f"{n} user{'s' if n != 1 else ''}")
 
 
 class FcpApp(Adw.Application):
@@ -430,6 +485,8 @@ class FcpApp(Adw.Application):
             try:
                 self._log(self.server.events.get_nowait())
             except queue.Empty:
+                if self.win:
+                    self.win.update_users_count()
                 return GLib.SOURCE_CONTINUE
 
     def _log(self, msg: str) -> None:

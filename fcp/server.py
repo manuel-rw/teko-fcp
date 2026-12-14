@@ -76,10 +76,8 @@ class FCPServer:
         self._stop = threading.Event()
         self._sessions: dict[int, str] = {}
         self._lock = threading.Lock()
-        # sessions with an in-progress or just-completed transfer, and the
-        # sha256 of the last completed offer per session (to ignore duplicates)
-        self._active_transfers: set[int] = set()
-        self._completed_offers: dict[int, str] = {}
+        # session -> (id of its last offer, the answer it got), to answer re-sent copies
+        self._offers: dict[int, tuple[str, Packet]] = {}
 
     @property
     def running(self) -> bool:
@@ -209,6 +207,7 @@ class FCPServer:
             return
         try:
             offer = json.loads(pkt.payload.decode("utf-8"))
+            offer["id"] = str(offer["id"])
             name = Path(offer["name"]).name  # strip any path components
             if name in ("", ".."):  # would resolve to the download dir or its parent
                 raise ValueError("no usable file name")
@@ -220,41 +219,33 @@ class FCPServer:
             self._reply(addr, make_packet(MessageType.FILE_REJECT, b"bad offer",
                                           session_id=pkt.session_id))
             return
-        with self._lock:
-            if (pkt.session_id in self._active_transfers
-                    or self._completed_offers.get(pkt.session_id) == offer["sha256"]):
-                return  # duplicate offer for an in-progress/just-finished transfer
+        last = self._offers.get(pkt.session_id)
+        if last and last[0] == offer["id"]:
+            self._reply(addr, last[1])  # a re-sent copy of an offer we already answered
+            return
 
         accepted = False
         try:
             accepted = bool(self.approve(offer, user))
         except Exception as exc:
             self._log(f"approve callback failed: {exc}")
+        if accepted:
+            answer = make_packet(MessageType.FILE_ACCEPT, b"", session_id=pkt.session_id)
+        else:
+            answer = make_packet(MessageType.FILE_REJECT, f"rejected: {offer['name']}".encode(),
+                                 session_id=pkt.session_id)
+        self._offers[pkt.session_id] = (offer["id"], answer)
+        self._reply(addr, answer)
         if not accepted:
             self._log(f"transfer of {offer['name']!r} from {user!r} rejected")
-            self._reply(addr, make_packet(MessageType.FILE_REJECT,
-                                          f"rejected: {offer['name']}".encode(),
-                                          session_id=pkt.session_id))
             return
 
         self._log(f"transfer of {offer['name']!r} ({offer['size']} bytes, "
                   f"{offer['chunks']} chunks) from {user!r} approved")
-        self._reply(addr, make_packet(MessageType.FILE_ACCEPT, b"",
-                                       session_id=pkt.session_id))
-        with self._lock:
-            self._active_transfers.add(pkt.session_id)
         dest = self.download_dir / offer["name"]  # ChunkAssembler picks a free name at the end
-        try:
-            assembler = ChunkAssembler(total=offer["chunks"], sha256=offer["sha256"],
-                                       dest=dest)
-            final = recv_chunks(self._sock, addr, assembler, pkt.session_id,
-                                timeout=DEFAULT_TIMEOUT)
-            self._log(f"stored {final} ({final.stat().st_size} bytes, sha256 verified)")
-            with self._lock:
-                self._completed_offers[pkt.session_id] = offer["sha256"]
-        finally:
-            with self._lock:
-                self._active_transfers.discard(pkt.session_id)
+        assembler = ChunkAssembler(total=offer["chunks"], sha256=offer["sha256"], dest=dest)
+        final = recv_chunks(self._sock, addr, assembler, pkt.session_id, timeout=DEFAULT_TIMEOUT)
+        self._log(f"stored {final} ({final.stat().st_size} bytes, sha256 verified)")
 
     def _reply(self, addr: tuple[str, int], pkt: Packet) -> None:
         self._sock.sendto(pkt.encode(), addr)

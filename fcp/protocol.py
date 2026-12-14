@@ -44,7 +44,7 @@ class MessageType(IntEnum):
     AUTH_FAIL = 0x03  # server -> client: rejected
     LIST_REQ = 0x04    # client -> server: request file listing
     LIST_RESP = 0x05   # server -> client: JSON file listing
-    FILE_OFFER = 0x06  # client -> server: JSON offer {name,size,sha256,chunks}
+    FILE_OFFER = 0x06  # client -> server: JSON offer {id,name,size,sha256,chunks}
     FILE_ACCEPT = 0x07  # server -> client: transfer approved
     FILE_REJECT = 0x08  # server -> client: transfer rejected
     CHUNK = 0x10       # client -> server: raw file chunk, seq = chunk index

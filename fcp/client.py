@@ -11,6 +11,7 @@ Reusable, UI-free wrapper around a UDP socket speaking FCP to a peer::
 from __future__ import annotations
 
 import json
+import secrets
 import socket
 import time
 from pathlib import Path
@@ -130,6 +131,7 @@ class FCPClient:
         assert self._sock is not None
         path = Path(path)
         offer = {
+            "id": secrets.token_hex(8),  # tells re-sent copies apart from a new offer
             "name": path.name,
             "size": path.stat().st_size,
             "sha256": sha256_file(path),

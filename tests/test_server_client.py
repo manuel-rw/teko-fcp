@@ -200,6 +200,33 @@ class TestServerClientEndToEnd(unittest.TestCase):
         self.assertEqual((self.downloads / "y.bin").read_bytes(), b"data")
         self.assertEqual(len(self.offers), 1)  # no second approval dialog
 
+    def test_same_file_twice_in_one_session(self):
+        """Regression: an offer with the SHA-256 of the last finished file was
+        taken for a duplicate and never answered."""
+        self.client.authenticate("demo", "demo123")
+        src = Path(self.tmp.name) / "again.txt"
+        src.write_bytes(b"same content")
+        self.client.send_file(src)
+        self.client.offer_file(src, approve_timeout=5)
+        send_file(self.client._sock, ("127.0.0.1", self.port), src, self.client.session_id)
+        self.assertEqual(len(self.offers), 2)
+        self.assertEqual((self.downloads / "again (1).txt").read_bytes(), b"same content")
+
+    def test_rejected_offer_asks_only_once(self):
+        """Regression: each copy the client re-sent while the dialog was open
+        brought the same dialog back after the user rejected it."""
+        dialogs = []
+        self.server.approve = lambda offer, user: dialogs.append(offer) or time.sleep(1.0) or False
+        client = FCPClient("127.0.0.1", self.port, timeout=0.3)  # re-offers every 0.3 s
+        client.authenticate("demo", "demo123")
+        src = Path(self.tmp.name) / "no.txt"
+        src.write_bytes(b"x")
+        with self.assertRaises(ClientError):
+            client.offer_file(src, approve_timeout=5)
+        time.sleep(1.5)  # the queued copies reach the server meanwhile
+        client.close()
+        self.assertEqual(len(dialogs), 1)
+
     def test_offer_without_usable_file_name_rejected(self):
         self.client.authenticate("demo", "demo123")
         for name in ("", ".."):  # would resolve to the download dir or its parent

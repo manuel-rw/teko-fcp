@@ -50,7 +50,7 @@ python -m unittest discover -s tests -v  # test suite
 sequenceDiagram
     A->>B: AUTH user + sha256(password)
     B->>A: AUTH_OK session_id
-    A->>B: LIST_REQ / FILE_OFFER {name,size,sha256,chunks}
+    A->>B: LIST_REQ / FILE_OFFER {id,name,size,sha256,chunks}
     Note over B: approval dialog
     B->>A: FILE_ACCEPT, then CHUNK_ACK per CHUNK (seq ordered)
     A->>B: TRANSFER_DONE

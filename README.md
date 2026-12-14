@@ -79,7 +79,7 @@ sequenceDiagram
     B->>A: AUTH_OK (session_id)
     A->>B: LIST_REQ
     B->>A: LIST_RESP (JSON file list)
-    A->>B: FILE_OFFER {name, size, sha256, chunks}
+    A->>B: FILE_OFFER {id, name, size, sha256, chunks}
     Note over B: approval dialog [y/N]
     B->>A: FILE_ACCEPT / FILE_REJECT
     loop sliding window (16 chunks)

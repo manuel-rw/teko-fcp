@@ -1,0 +1,113 @@
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from fcp.client import ClientError, FCPClient
+from fcp.server import FCPServer
+from fcp.users import UserStore, hash_password
+
+
+class TestUserStore(unittest.TestCase):
+    def test_add_and_verify(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = UserStore(Path(d) / "users.json")
+            store.add_user("alice", "secret")
+            self.assertTrue(store.verify("alice", hash_password("secret")))
+            self.assertFalse(store.verify("alice", hash_password("wrong")))
+            self.assertFalse(store.verify("bob", hash_password("secret")))
+            # persisted across instances
+            store2 = UserStore(Path(d) / "users.json")
+            self.assertTrue(store2.verify("alice", hash_password("secret")))
+
+    def test_rejects_empty(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = UserStore(Path(d) / "users.json")
+            with self.assertRaises(ValueError):
+                store.add_user("", "x")
+
+
+class TestServerClientEndToEnd(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.shared = root / "shared"
+        self.downloads = root / "Downloads"
+        self.shared.mkdir()
+        (self.shared / "hello.txt").write_bytes(b"hi there")
+        self.users = UserStore(root / "users.json")
+        self.users.add_user("demo", "demo123")
+        self.offers = []
+        self.server = FCPServer(
+            "127.0.0.1", 0, shared_dir=self.shared, users=self.users,
+            download_dir=self.downloads,
+            approve=lambda offer, user: self.offers.append((offer, user)) or True,
+        )
+        self.server.start()
+        self.port = self.server.address[1]
+        self.client = FCPClient("127.0.0.1", self.port, timeout=2.0)
+
+    def tearDown(self):
+        self.client.close()
+        self.server.stop()
+        self.tmp.cleanup()
+
+    def _drain_events(self):
+        events = []
+        while not self.server.events.empty():
+            events.append(self.server.events.get())
+        return events
+
+    def test_auth_list_send(self):
+        with self.assertRaises(ClientError):
+            self.client.list_files()  # not authenticated yet
+        user = self.client.authenticate("demo", "demo123")
+        self.assertEqual(user, "demo")
+
+        files = self.client.list_files()
+        self.assertEqual(files, [{"name": "hello.txt", "size": 8}])
+
+        payload = os.urandom(5000)
+        src = Path(self.tmp.name) / "payload.bin"
+        src.write_bytes(payload)
+        info = self.client.send_file(src)
+        self.assertEqual(info["name"], "payload.bin")
+        self.assertEqual(info["chunks"], 4)
+
+        received = self.downloads / "payload.bin"
+        self.assertTrue(received.exists())
+        self.assertEqual(received.read_bytes(), payload)
+
+        self.assertEqual(len(self.offers), 1)
+        offer, offer_user = self.offers[0]
+        self.assertEqual(offer["name"], "payload.bin")
+        self.assertEqual(offer_user, "demo")
+        events = " ".join(self._drain_events())
+        self.assertIn("authenticated", events)
+        self.assertIn("sha256 verified", events)
+
+    def test_wrong_password_rejected(self):
+        with self.assertRaises(ClientError):
+            self.client.authenticate("demo", "nope")
+
+    def test_rejecting_server(self):
+        self.server.stop()
+        self.server = FCPServer(
+            "127.0.0.1", self.port, shared_dir=self.shared, users=self.users,
+            download_dir=self.downloads, approve=lambda offer, user: False)
+        self.server.start()
+        self.client = FCPClient("127.0.0.1", self.server.address[1], timeout=2.0)
+        self.client.authenticate("demo", "demo123")
+        src = Path(self.tmp.name) / "x.bin"
+        src.write_bytes(b"data")
+        with self.assertRaises(ClientError):
+            self.client.send_file(src)
+        self.assertFalse((self.downloads / "x.bin").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

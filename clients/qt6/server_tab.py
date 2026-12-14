@@ -5,7 +5,7 @@ from __future__ import annotations
 import queue
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QTimer
+from PySide6.QtCore import QObject, Qt, Signal, QTimer
 from PySide6.QtWidgets import (
     QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QInputDialog, QLineEdit,
     QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget,
@@ -15,15 +15,15 @@ from fcp.server import FCPServer
 from fcp.users import UserStore
 
 from bridge import QtApprovalBridge
+from theme import GREEN, RED
 
 DEFAULT_PORT = 5000
 
 
-class _EventSignals(QObject):
-    pass
-
-
 class ServerTab(QWidget):
+    # emitted whenever the server starts/stops: (running, "ON :5000" / "OFF")
+    server_state_changed = Signal(bool, str)
+
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.server: FCPServer | None = None
@@ -96,14 +96,34 @@ class ServerTab(QWidget):
             except queue.Empty:
                 return
 
+    def auto_start(self) -> None:
+        """Start the server with the current field defaults (no prompts)."""
+        try:
+            self._start(auto=True)
+        except OSError as exc:
+            self._append_log(f"auto-start failed: {exc}")
+            self.server_state_changed.emit(False, "OFF")
+
     def start_server(self) -> None:
         if self.server and self.server.running:
             QMessageBox.information(self, "FCP", "Server already running.")
             return
-        users = UserStore(self.users_file.text())
+        self._start(auto=False)
+
+    def _start(self, auto: bool) -> None:
+        users_path = Path(self.users_file.text())
+        users = UserStore(users_path)
         if not users.usernames():
-            QMessageBox.warning(self, "FCP", f"No users in {self.users_file.text()} yet - add one first.")
-            return
+            if auto and not users_path.exists():
+                users.add_user("demo", "demo123")
+                self._append_log(f"created {users_path.resolve()} with demo account "
+                                 "'demo' / 'demo123' - change it via 'Add user...'")
+            else:
+                self._append_log(f"WARNING: no users in {users_path.resolve()} yet - "
+                                 "add one via 'Add user...' before clients can log in")
+        else:
+            self._append_log(f"users file: {users_path.resolve()} "
+                             f"(known users: {', '.join(users.usernames())})")
         self.server = FCPServer(
             "0.0.0.0", self.port.value(),
             shared_dir=self.shared_dir.text(), users=users,
@@ -113,7 +133,9 @@ class ServerTab(QWidget):
         self._log_timer.start()
         self.start_btn.setEnabled(False)
         self.stop_btn.setEnabled(True)
-        self._append_log(f"server listening on port {self.server.address[1]}")
+        port = self.server.address[1]
+        self._append_log(f"server listening on port {port}")
+        self.server_state_changed.emit(True, f"ON :{port}")
 
     def stop_server(self) -> None:
         if self.server:
@@ -123,6 +145,7 @@ class ServerTab(QWidget):
         self.start_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
         self._append_log("server stopped")
+        self.server_state_changed.emit(False, "OFF")
 
     def add_user(self) -> None:
         name, ok = QInputDialog.getText(self, "Add user", "Username:")

@@ -24,6 +24,7 @@ from main_window import MainWindow
 
 def main() -> int:
     tmp = tempfile.mkdtemp()
+    os.chdir(tmp)  # keep users.json / shared dir out of the repo
     shared = Path(tmp) / "shared"
     downloads = Path(tmp) / "Downloads"
     shared.mkdir()
@@ -38,9 +39,18 @@ def main() -> int:
 
     app = QApplication([])
     win = MainWindow()
+    app.processEvents()  # let the auto-start (QTimer.singleShot) run
+    assert win.server_tab.server and win.server_tab.server.running, "auto-start failed"
+    assert win.server_status.text().startswith("Server: ON"), win.server_status.text()
 
+    # multi-server tabs: a "+" tab plus the server tab exist
+    assert win.tabs.count() == 2 and win.tabs.tabText(1) == "+"
+    win.add_connection()
+    assert win.tabs.count() == 3 and win.tabs.tabText(1) == "new server"
+
+    # reconfigure the auto-started server onto a free port with our fixtures
     st = win.server_tab
-    st.port.setValue(0)  # replaced below with a free port
+    st.stop_server()
     import socket
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.bind(("127.0.0.1", 0))
@@ -52,6 +62,7 @@ def main() -> int:
     st.users_file.setText(str(users_file))
     st.start_server()
     assert st.server and st.server.running, "server did not start"
+    assert win.server_status.text() == f"Server: ON :{port}", win.server_status.text()
 
     client = FCPClient("127.0.0.1", port, timeout=2.0)
     assert client.authenticate("demo", "demo123") == "demo"

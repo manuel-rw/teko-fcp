@@ -18,10 +18,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root: fcp p
 from PySide6.QtWidgets import QApplication
 
 from main_window import MainWindow
+from theme import apply_adwaita
 
 
 def main() -> int:
     app = QApplication(sys.argv)
+    apply_adwaita(app)
     window = MainWindow()
     window.show()
     return app.exec()

@@ -1,4 +1,9 @@
-"""Client tab (Host A role): authenticate, list remote files, send a file."""
+"""Per-server connection tabs (Host A role).
+
+Each connected server gets its own tab at the top of the main window:
+a connection form on top, and once authenticated a file list plus a
+"Send file..." button.  The "+" tab opens additional connection tabs.
+"""
 
 from __future__ import annotations
 
@@ -22,12 +27,16 @@ class _WorkerSignals(QObject):
     finished = Signal(object)     # result dict or exception
 
 
-class ClientTab(QWidget):
+class ServerConnectionTab(QWidget):
+    """One tab per remote server: connect, list its files, send files to it."""
+
+    connected = Signal(str)  # tab title, e.g. "demo@127.0.0.1:5000"
+
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.client: FCPClient | None = None
 
-        box = QGroupBox("Client (Host A)")
+        box = QGroupBox("Connect to server")
         form = QFormLayout()
         self.host = QLineEdit("127.0.0.1")
         self.port = QLineEdit(str(DEFAULT_PORT))
@@ -86,10 +95,12 @@ class ClientTab(QWidget):
             self.client.close()
             self.client = None
             return
-        self._set_status(f"authenticated as {name!r} on {self.host.text()}:{port}")
+        title = f"{name}@{self.host.text().strip()}:{port}"
+        self._set_status(f"authenticated as {name!r} on {title}")
         self.list_btn.setEnabled(True)
         self.send_btn.setEnabled(True)
         self.connect_btn.setEnabled(False)
+        self.connected.emit(title)
 
     def list_files(self) -> None:
         if not self.client or not self.client.session_id:
@@ -145,3 +156,25 @@ class ClientTab(QWidget):
             self._set_status(
                 f"sent {result['name']} ({result['size']} bytes, "
                 f"{result['chunks']} chunks) - sha256 verified by receiver")
+
+    def close_session(self) -> None:
+        if self.client:
+            self.client.close()
+            self.client = None
+
+
+class NewServerTab(QWidget):
+    """The permanent '+' tab: opens another server connection tab."""
+
+    def __init__(self, on_new, parent: QWidget | None = None):
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.addStretch(1)
+        label = QLabel("Connect to another FCP server in a new tab:")
+        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        btn = QPushButton("New server connection...")
+        btn.setMaximumWidth(240)
+        btn.clicked.connect(on_new)
+        layout.addWidget(label, alignment=Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(btn, alignment=Qt.AlignmentFlag.AlignCenter)
+        layout.addStretch(1)

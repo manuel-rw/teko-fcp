@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from fcp.client import ClientError, FCPClient
-from fcp.protocol import MessageType, make_packet
+from fcp.protocol import MessageType, Packet, make_packet
 from fcp.server import FCPServer
 from fcp.users import UserStore, hash_password
 
@@ -137,6 +137,42 @@ class TestServerClientEndToEnd(unittest.TestCase):
         time.sleep(0.6)
         self.assertTrue(self.server.running)
         self.assertEqual(self.client.list_files(), [{"name": "hello.txt", "size": 8}])
+
+    def _offer_reply(self, name):
+        """Offer *name* with a raw packet in the client's session; return the reply type."""
+        raw = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        raw.settimeout(2.0)
+        offer = {"id": name, "name": name, "size": 1, "sha256": "0" * 64, "chunks": 1}
+        raw.sendto(make_packet(MessageType.FILE_OFFER, json.dumps(offer).encode(),
+                               session_id=self.client.session_id).encode(),
+                   ("127.0.0.1", self.port))
+        try:
+            return Packet.decode(raw.recvfrom(65535)[0]).msg_type
+        finally:
+            raw.close()
+
+    def test_download_never_overwrites_an_existing_file(self):
+        """Regression: the free-name check ran when the offer arrived but the
+        rename at the end, so a file saved in between was overwritten."""
+        self.client.authenticate("demo", "demo123")
+        src = Path(self.tmp.name) / "report.txt"
+        src.write_bytes(os.urandom(4000))
+        mine = self.downloads / "report.txt"
+
+        def save_mine_meanwhile(done, total):
+            if not mine.exists():
+                mine.write_bytes(b"mine")
+
+        self.client.send_file(src, progress=save_mine_meanwhile)
+        self.assertEqual(mine.read_bytes(), b"mine")
+        self.assertEqual((self.downloads / "report (1).txt").read_bytes(), src.read_bytes())
+
+    def test_offer_without_usable_file_name_rejected(self):
+        self.client.authenticate("demo", "demo123")
+        for name in ("", ".."):  # would resolve to the download dir or its parent
+            with self.subTest(name=name):
+                self.assertEqual(self._offer_reply(name), MessageType.FILE_REJECT)
+        self.assertEqual(self.offers, [])
 
     def test_wrong_password_rejected(self):
         with self.assertRaises(ClientError):

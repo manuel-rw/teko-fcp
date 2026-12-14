@@ -210,6 +210,8 @@ class FCPServer:
         try:
             offer = json.loads(pkt.payload.decode("utf-8"))
             name = Path(offer["name"]).name  # strip any path components
+            if name in ("", ".."):  # would resolve to the download dir or its parent
+                raise ValueError("no usable file name")
             offer["name"] = name
             offer["size"] = int(offer["size"])
             offer["chunks"] = int(offer["chunks"])
@@ -241,9 +243,7 @@ class FCPServer:
                                        session_id=pkt.session_id))
         with self._lock:
             self._active_transfers.add(pkt.session_id)
-        dest = self.download_dir / offer["name"]
-        if dest.exists():
-            dest = self.download_dir / f"{dest.stem}({new_session_id() & 0xffff}){dest.suffix}"
+        dest = self.download_dir / offer["name"]  # ChunkAssembler picks a free name at the end
         try:
             assembler = ChunkAssembler(total=offer["chunks"], sha256=offer["sha256"],
                                        dest=dest)

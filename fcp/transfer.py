@@ -190,8 +190,13 @@ class ChunkAssembler:
             raise TransferError(
                 f"SHA-256 mismatch: expected {self.sha256}, got {actual}"
             )
-        self._tmp.replace(self.dest)
-        return self.dest
+        # pick the name now, not when the offer arrived: never overwrite a file
+        dest, n = self.dest, 1
+        while dest.exists():  # shortcut: a file created between this check and replace() is still lost
+            dest = self.dest.with_name(f"{self.dest.stem} ({n}){self.dest.suffix}")
+            n += 1
+        self._tmp.replace(dest)
+        return dest
 
     def close(self) -> None:
         """Close the .part file and delete it unless finalize() moved it into place."""

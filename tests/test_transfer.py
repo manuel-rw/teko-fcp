@@ -1,3 +1,4 @@
+import hashlib
 import os
 import socket
 import sys
@@ -8,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from fcp.protocol import CHUNK_SIZE, MessageType, sha256_file
+from fcp.protocol import CHUNK_SIZE, MessageType, make_packet, sha256_file
 from fcp.transfer import ChunkAssembler, TransferError, recv_chunks, send_file
 
 
@@ -54,12 +55,39 @@ class TestChunkAssembler(unittest.TestCase):
         asm = ChunkAssembler(total=1, sha256="0" * 64, dest=self.dest)
         with self.assertRaises(ValueError):
             asm.add(5, b"x")
+        asm.close()
 
     def test_finalize_incomplete(self):
         asm = ChunkAssembler(total=2, sha256="0" * 64, dest=self.dest)
         asm.add(0, b"x")
         with self.assertRaises(TransferError):
             asm.finalize()
+        asm.close()
+
+    def test_leftover_part_file_is_not_reused(self):
+        """Regression: chunks were appended to a .part file left by an aborted
+        transfer, so the next try of the same file failed its SHA-256 check."""
+        Path(str(self.dest) + ".part").write_bytes(b"left over from an aborted transfer")
+        asm = ChunkAssembler(total=1, sha256=hashlib.sha256(b"fresh").hexdigest(),
+                             dest=self.dest)
+        asm.add(0, b"fresh")
+        asm.finalize()
+        self.assertEqual(self.dest.read_bytes(), b"fresh")
+
+    def test_aborted_transfer_leaves_no_part_file(self):
+        """Regression: a transfer that broke off left its .part file behind."""
+        rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        rx.bind(("127.0.0.1", 0))
+        tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        tx.bind(("127.0.0.1", 0))
+        asm = ChunkAssembler(total=2, sha256="0" * 64, dest=self.dest)
+        tx.sendto(make_packet(MessageType.CHUNK, b"half", session_id=7, seq=0,
+                              total=2).encode(), rx.getsockname())
+        with self.assertRaises(TransferError):  # the sender goes silent
+            recv_chunks(rx, tx.getsockname(), asm, 7, timeout=0.1, idle_timeout=0.3)
+        rx.close()
+        tx.close()
+        self.assertEqual(list(Path(self.tmpdir.name).glob("*.part")), [])
 
 
 class TestLoopbackTransfer(unittest.TestCase):

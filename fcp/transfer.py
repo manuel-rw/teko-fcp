@@ -8,7 +8,10 @@ strictly in sequence order and verifies the whole-file SHA-256 digest.
 
 from __future__ import annotations
 
+import hashlib
+import os
 import socket
+import tempfile
 import time
 from pathlib import Path
 
@@ -128,8 +131,9 @@ class ChunkAssembler:
     """Reassembles an incoming chunk stream in order and verifies integrity.
 
     Every chunk is checksummed by the packet codec before it reaches this
-    class; here we validate the sequence number, buffer out-of-order chunks
-    and verify the final SHA-256 digest of the reconstructed file.
+    class; here we validate the sequence number, buffer out-of-order chunks,
+    write them in order to a temporary ``.part`` file and hash them on the way,
+    so the final SHA-256 check needs no second read of the file.
     """
 
     def __init__(self, total: int, sha256: str, dest: str | Path):
@@ -141,6 +145,12 @@ class ChunkAssembler:
         self._buffer: dict[int, bytes] = {}
         self._next = 0  # next expected sequence number
         self._received = 0
+        self._hash = hashlib.sha256()
+        # a fresh, uniquely named .part file: never appends to a leftover one
+        fd, tmp = tempfile.mkstemp(prefix=self.dest.name + ".", suffix=".part",
+                                   dir=self.dest.parent)
+        self._tmp = Path(tmp)
+        self._fh = os.fdopen(fd, "wb")
 
     @property
     def received(self) -> int:
@@ -160,11 +170,11 @@ class ChunkAssembler:
             self._buffer[seq] = data
             self._received += 1
         # Advance over consecutive buffered chunks and write them out.
-        tmp = self.dest.with_suffix(self.dest.suffix + ".part")
-        with open(tmp, "ab") as fh:
-            while self._next in self._buffer:
-                fh.write(self._buffer.pop(self._next))
-                self._next += 1
+        while self._next in self._buffer:
+            chunk = self._buffer.pop(self._next)
+            self._fh.write(chunk)
+            self._hash.update(chunk)
+            self._next += 1
         return self._received
 
     def finalize(self) -> Path:
@@ -173,15 +183,20 @@ class ChunkAssembler:
             raise TransferError(
                 f"transfer incomplete: {self._received}/{self.total} chunks"
             )
-        tmp = self.dest.with_suffix(self.dest.suffix + ".part")
-        actual = sha256_file(tmp)
+        self._fh.close()
+        actual = self._hash.hexdigest()
         if actual != self.sha256:
-            tmp.unlink(missing_ok=True)
+            self.close()
             raise TransferError(
                 f"SHA-256 mismatch: expected {self.sha256}, got {actual}"
             )
-        tmp.replace(self.dest)
+        self._tmp.replace(self.dest)
         return self.dest
+
+    def close(self) -> None:
+        """Close the .part file and delete it unless finalize() moved it into place."""
+        self._fh.close()
+        self._tmp.unlink(missing_ok=True)
 
 
 def recv_chunks(
@@ -192,49 +207,51 @@ def recv_chunks(
     timeout: float = DEFAULT_TIMEOUT,
     idle_timeout: float = 30.0,
 ) -> Path:
-    """Receive chunks from *addr* until the assembler is complete.
+    """Receive chunks from *addr* until the sender reports TRANSFER_DONE.
 
     Every accepted chunk is answered with a CHUNK_ACK.  Returns the final
-    path once :meth:`ChunkAssembler.finalize` succeeds.
+    path once :meth:`ChunkAssembler.finalize` succeeds; if anything fails,
+    the ``.part`` file is removed.
     """
-    sock.settimeout(timeout)
-    last_activity = time.monotonic()
-    finished = False
-    while not finished:
-        try:
-            data, from_addr = sock.recvfrom(65535)
-        except socket.timeout:
-            if time.monotonic() - last_activity > idle_timeout:
-                raise TransferError("receiver idle: sender went away")
-            continue
-        if from_addr[0] != addr[0]:
-            continue
-        try:
-            pkt = Packet.decode(data)
-        except ValueError:
-            continue  # corrupted datagram: drop it, sender retransmits
-        last_activity = time.monotonic()
-        if pkt.msg_type == MessageType.CHUNK and pkt.session_id == session_id:
-            try:
-                assembler.add(pkt.seq, pkt.payload)
-            except ValueError:
-                continue  # out-of-range seq: protocol violation, do not ACK
-            # Always ACK, even for duplicate/already-complete chunks: the
-            # sender may have missed the first ACK and retransmits until it
-            # sees one.  We keep answering until TRANSFER_DONE arrives.
-            ack = make_packet(MessageType.CHUNK_ACK, b"", session_id=session_id,
-                              seq=pkt.seq, total=pkt.total)
-            sock.sendto(ack.encode(), addr)
-        elif pkt.msg_type == MessageType.TRANSFER_DONE and pkt.session_id == session_id:
-            finished = True
     try:
-        result = assembler.finalize()
-        reply = make_packet(MessageType.DONE_ACK, b"", session_id=session_id)
-    except TransferError as exc:
-        result = None
-        reply = make_packet(MessageType.ERROR, str(exc).encode(),
-                            session_id=session_id)
-    sock.sendto(reply.encode(), addr)
-    if result is None:
-        raise TransferError("file verification failed on the receiver")
-    return result
+        sock.settimeout(timeout)
+        last_activity = time.monotonic()
+        finished = False
+        while not finished:
+            try:
+                data, from_addr = sock.recvfrom(65535)
+            except socket.timeout:
+                if time.monotonic() - last_activity > idle_timeout:
+                    raise TransferError("receiver idle: sender went away")
+                continue
+            if from_addr[0] != addr[0]:
+                continue
+            try:
+                pkt = Packet.decode(data)
+            except ValueError:
+                continue  # corrupted datagram: drop it, sender retransmits
+            last_activity = time.monotonic()
+            if pkt.msg_type == MessageType.CHUNK and pkt.session_id == session_id:
+                try:
+                    assembler.add(pkt.seq, pkt.payload)
+                except ValueError:
+                    continue  # out-of-range seq: protocol violation, do not ACK
+                # Always ACK, even for duplicate/already-complete chunks: the
+                # sender may have missed the first ACK and retransmits until it
+                # sees one.  We keep answering until TRANSFER_DONE arrives.
+                ack = make_packet(MessageType.CHUNK_ACK, b"", session_id=session_id,
+                                  seq=pkt.seq, total=pkt.total)
+                sock.sendto(ack.encode(), addr)
+            elif pkt.msg_type == MessageType.TRANSFER_DONE and pkt.session_id == session_id:
+                finished = True
+        try:
+            result = assembler.finalize()
+        except TransferError as exc:
+            sock.sendto(make_packet(MessageType.ERROR, str(exc).encode(),
+                                    session_id=session_id).encode(), addr)
+            raise
+        sock.sendto(make_packet(MessageType.DONE_ACK, b"",
+                                session_id=session_id).encode(), addr)
+        return result
+    finally:
+        assembler.close()

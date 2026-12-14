@@ -1,11 +1,16 @@
 # FCP Qt6 desktop client (Linux)
 
-A Python/PySide6 desktop app for the FCP protocol. One app serves both roles:
+A Python/PySide6 desktop app for the FCP protocol, styled in **Adwaita /
+GNOME** look (Fusion style + libadwaita-inspired QSS, light and dark variants).
+One app serves both roles:
 
-- **Server (Host B) tab** — start the server, approve incoming transfers in a
-  dialog window; received files go to `~/Downloads` (configurable).
-- **Client (Host A) tab** — connect + authenticate, list the remote host's
-  files, send a file with a progress bar.
+- The **server auto-starts** on launch; its state (`Server: ON :5000` / `OFF`)
+  is shown as a permanent indicator in the **bottom right** of the status
+  bar. Incoming transfers pop an approval dialog; received files go to
+  `~/Downloads` (configurable). The first tab is the local server (Host B).
+- **Multiple servers as tabs at the top**: the permanent `+` tab opens a new
+  connection tab per remote server (`user@host:port`) — authenticate, list the
+  remote host's files, send a file with a progress bar.
 
 The app reuses the core library from the repository root (`../../fcp`), so the
 protocol, checksums and transfer engine are identical to the terminal client.

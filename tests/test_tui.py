@@ -1,3 +1,4 @@
+import contextlib
 import io
 import os
 import sys
@@ -35,6 +36,20 @@ class TestTuiInput(unittest.TestCase):
             self.assertEqual(tui._ask("b: "), "second")
         finally:
             sys.stdin = old_stdin
+
+    def test_bad_port_is_reported_not_fatal(self):
+        """Regression: a typo like '50o0' raised out of run() and ended the app,
+        including a server running in it."""
+        tui = TUI(users_file="unused-users.json")
+        out = io.StringIO()
+        old_stdin = sys.stdin
+        sys.stdin = io.StringIO("2\n192.168.1.5:50o0\n6\n")  # connect, typo, quit
+        try:
+            with contextlib.redirect_stdout(out):
+                tui.run()
+        finally:
+            sys.stdin = old_stdin
+        self.assertIn("50o0", out.getvalue())
 
 
 if __name__ == "__main__":

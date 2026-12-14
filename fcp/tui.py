@@ -156,19 +156,22 @@ class TUI:
         while True:
             self._handle_approvals()
             choice = self._menu()
-            if choice == "1":
-                self.start_server()
-            elif choice == "2":
-                self.connect()
-            elif choice == "3":
-                self.list_remote_files()
-            elif choice == "4":
-                self.send_file()
-            elif choice == "5":
-                self.stop_server()
-            elif choice == "6":
-                self.quit()
-                return
+            try:
+                if choice == "1":
+                    self.start_server()
+                elif choice == "2":
+                    self.connect()
+                elif choice == "3":
+                    self.list_remote_files()
+                elif choice == "4":
+                    self.send_file()
+                elif choice == "5":
+                    self.stop_server()
+                elif choice == "6":
+                    self.quit()
+                    return
+            except Exception as exc:  # bad input, port in use...: report it, keep the server running
+                err(f"error: {exc}")
 
     def _menu(self) -> str:
         server_running = bool(self.server and self.server.running)

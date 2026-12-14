@@ -120,6 +120,47 @@ class TestLoopbackTransfer(unittest.TestCase):
         self.assertEqual(info["chunks"], 1)
         self.assertEqual(received, b"")
 
+    def test_duplicate_chunks_still_acked_until_done(self):
+        """Regression: after the assembler is complete, a retransmitted
+        chunk (its ACK was lost) must still be ACKed, and DONE_ACK only
+        arrives after TRANSFER_DONE."""
+        import socket as sock_mod
+        from fcp.protocol import MessageType, Packet, make_packet
+        tmpdir = tempfile.TemporaryDirectory()
+        dest = Path(tmpdir.name) / "out.bin"
+        rx = sock_mod.socket(sock_mod.AF_INET, sock_mod.SOCK_DGRAM)
+        rx.bind(("127.0.0.1", 0))
+        tx = sock_mod.socket(sock_mod.AF_INET, sock_mod.SOCK_DGRAM)
+        tx.bind(("127.0.0.1", 0))
+        tx.settimeout(2.0)
+        import hashlib
+        asm = ChunkAssembler(total=1, sha256=hashlib.sha256(b"data").hexdigest(), dest=dest)
+        sid = 99
+        result = {}
+
+        def server():
+            result["path"] = recv_chunks(rx, tx.getsockname(), asm, sid,
+                                         timeout=0.2, idle_timeout=5.0)
+        t = threading.Thread(target=server)
+        t.start()
+        chunk = make_packet(MessageType.CHUNK, b"data", session_id=sid, seq=0, total=1)
+        tx.sendto(chunk.encode(), ("127.0.0.1", rx.getsockname()[1]))
+        ack1 = Packet.decode(tx.recvfrom(65535)[0])
+        self.assertEqual(ack1.msg_type, MessageType.CHUNK_ACK)
+        # simulate lost ACK: sender retransmits the same chunk
+        tx.sendto(chunk.encode(), ("127.0.0.1", rx.getsockname()[1]))
+        ack2 = Packet.decode(tx.recvfrom(65535)[0])
+        self.assertEqual(ack2.msg_type, MessageType.CHUNK_ACK)
+        self.assertEqual(ack2.seq, 0)
+        # no DONE_ACK before TRANSFER_DONE
+        tx.sendto(make_packet(MessageType.TRANSFER_DONE, b"", session_id=sid).encode(),
+                  ("127.0.0.1", rx.getsockname()[1]))
+        done = Packet.decode(tx.recvfrom(65535)[0])
+        self.assertEqual(done.msg_type, MessageType.DONE_ACK)
+        t.join(timeout=5)
+        self.assertEqual(dest.read_bytes(), b"data")
+        rx.close(); tx.close(); tmpdir.cleanup()
+
     def test_missing_file_raises(self):
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         with self.assertRaises(TransferError):

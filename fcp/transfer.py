@@ -103,11 +103,14 @@ def send_file(
                 acked.add(pkt.seq)
                 retries = 0
 
-    # All chunks acknowledged: announce completion and wait for final verdict.
+    # All chunks acknowledged: announce completion and wait for the final
+    # verdict.  Stale duplicate ACKs may still be queued in the socket, so
+    # wait until a deadline instead of burning one retry per stale packet.
     done = make_packet(MessageType.TRANSFER_DONE, b"", session_id=session_id, total=total)
-    for attempt in range(max_retries):
+    deadline = time.monotonic() + timeout * max_retries
+    while time.monotonic() < deadline:
         sock.sendto(done.encode(), addr)
-        sock.settimeout(timeout)
+        sock.settimeout(max(min(timeout, deadline - time.monotonic()), 0.05))
         try:
             data, _ = sock.recvfrom(65535)
             pkt = Packet.decode(data)
@@ -196,7 +199,8 @@ def recv_chunks(
     """
     sock.settimeout(timeout)
     last_activity = time.monotonic()
-    while not assembler.complete:
+    finished = False
+    while not finished:
         try:
             data, from_addr = sock.recvfrom(65535)
         except socket.timeout:
@@ -214,12 +218,15 @@ def recv_chunks(
             try:
                 assembler.add(pkt.seq, pkt.payload)
             except ValueError:
-                continue
+                continue  # out-of-range seq: protocol violation, do not ACK
+            # Always ACK, even for duplicate/already-complete chunks: the
+            # sender may have missed the first ACK and retransmits until it
+            # sees one.  We keep answering until TRANSFER_DONE arrives.
             ack = make_packet(MessageType.CHUNK_ACK, b"", session_id=session_id,
                               seq=pkt.seq, total=pkt.total)
             sock.sendto(ack.encode(), addr)
-        elif pkt.msg_type == MessageType.TRANSFER_DONE:
-            break
+        elif pkt.msg_type == MessageType.TRANSFER_DONE and pkt.session_id == session_id:
+            finished = True
     try:
         result = assembler.finalize()
         reply = make_packet(MessageType.DONE_ACK, b"", session_id=session_id)

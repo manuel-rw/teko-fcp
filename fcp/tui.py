@@ -214,6 +214,7 @@ class TUI:
                                download_dir=self.download_dir,
                                approve=self.bridge.callback)
         self.server.start()
+        self._stop_printer.clear()  # a previous "stop server" set it
         self._printer = threading.Thread(target=self._event_printer, daemon=True)
         self._printer.start()
         ok(f"server listening on port {self.server.address[1]}, "

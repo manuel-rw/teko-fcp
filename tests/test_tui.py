@@ -2,11 +2,15 @@ import contextlib
 import io
 import os
 import sys
+import tempfile
+import time
 import unittest
+from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from fcp.tui import TUI
+from fcp.users import UserStore
 
 
 class TestTuiInput(unittest.TestCase):
@@ -50,6 +54,29 @@ class TestTuiInput(unittest.TestCase):
         finally:
             sys.stdin = old_stdin
         self.assertIn("50o0", out.getvalue())
+
+    def test_server_log_still_shown_after_restart(self):
+        """Regression: 'stop server' set the printer's stop flag for good, so
+        after a restart no server messages (e.g. failed logins) appeared."""
+        with tempfile.TemporaryDirectory() as d:
+            users = Path(d) / "users.json"
+            UserStore(users).add_user("demo", "demo123")
+            tui = TUI(users_file=str(users), shared_dir=str(Path(d) / "shared"),
+                      download_dir=Path(d) / "dl")
+            old_stdin = sys.stdin
+            sys.stdin = io.StringIO("0\n\n0\n\n")  # any free port, default shared dir; twice
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    tui._reader.start()
+                    tui.start_server()
+                    tui.stop_server()
+                    tui.start_server()
+                    time.sleep(0.3)
+                    alive = tui._printer.is_alive()
+                    tui.stop_server()
+            finally:
+                sys.stdin = old_stdin
+        self.assertTrue(alive)
 
 
 if __name__ == "__main__":

@@ -20,8 +20,10 @@ from __future__ import annotations
 
 import json
 import queue
+import secrets
 import socket
 import threading
+import time
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -34,9 +36,14 @@ from .protocol import (
     new_session_id,
 )
 from .transfer import ChunkAssembler, recv_chunks
-from .users import UserStore, hash_password
+from .users import UserStore
 
 ApproveCallback = Callable[[dict, str], bool]
+
+CHALLENGE_TIMEOUT = 30.0     # seconds a login challenge can be answered
+# shortcut: session ids travel in clear text, so an eavesdropper can use one until it
+# expires; sign every packet with an HMAC session key if the network is untrusted
+SESSION_TIMEOUT = 30 * 60.0  # idle seconds before a session expires
 
 
 class FCPServer:
@@ -74,9 +81,13 @@ class FCPServer:
         self._sock: Optional[socket.socket] = None
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
-        self._sessions: dict[int, str] = {}
+        # session id -> (user, last activity); the lock guards it because
+        # connected_users() is called from UI threads
+        self._sessions: dict[int, tuple[str, float]] = {}
         self._lock = threading.Lock()
-        # session -> (id of its last offer, the answer it got), to answer re-sent copies
+        # listener thread only: nonce -> (user, expires at, session id once answered)
+        self._challenges: dict[str, tuple[str, float, Optional[int]]] = {}
+        # listener thread only: session -> (id of its last offer, the answer it got)
         self._offers: dict[int, tuple[str, Packet]] = {}
 
     @property
@@ -84,9 +95,11 @@ class FCPServer:
         return self._thread is not None and self._thread.is_alive()
 
     def connected_users(self) -> list[str]:
-        """Usernames with a currently valid session."""
+        """Usernames with a currently valid session (safe to call from any thread)."""
+        now = time.monotonic()
         with self._lock:
-            return sorted(set(self._sessions.values()))
+            return sorted({user for user, seen in self._sessions.values()
+                           if now - seen <= SESSION_TIMEOUT})
 
     @property
     def address(self) -> tuple[str, int]:
@@ -142,7 +155,9 @@ class FCPServer:
                 self._log(f"error handling {pkt.msg_type.name} from {addr}: {exc}")
 
     def _dispatch(self, pkt: Packet, addr: tuple[str, int]) -> None:
-        if pkt.msg_type == MessageType.AUTH:
+        if pkt.msg_type == MessageType.CHALLENGE_REQ:
+            self._handle_challenge(pkt, addr)
+        elif pkt.msg_type == MessageType.AUTH:
             self._handle_auth(pkt, addr)
         elif pkt.msg_type == MessageType.LIST_REQ:
             self._handle_list(pkt, addr)
@@ -159,31 +174,58 @@ class FCPServer:
             self._reply(addr, make_packet(MessageType.ERROR, b"unexpected message type"))
 
     def _require_session(self, pkt: Packet, addr: tuple[str, int]) -> Optional[str]:
+        now = time.monotonic()
         with self._lock:
-            user = self._sessions.get(pkt.session_id)
-        if user is None:
-            self._reply(addr, make_packet(MessageType.AUTH_FAIL,
-                                          b"not authenticated", pkt.session_id))
-            return None
-        return user
+            user, seen = self._sessions.get(pkt.session_id, (None, 0.0))
+            if user is not None and now - seen <= SESSION_TIMEOUT:
+                self._sessions[pkt.session_id] = (user, now)  # activity keeps it alive
+                return user
+        self._reply(addr, make_packet(MessageType.AUTH_FAIL,
+                                      b"not authenticated", pkt.session_id))
+        return None
+
+    def _handle_challenge(self, pkt: Packet, addr: tuple[str, int]) -> None:
+        try:
+            username = str(json.loads(pkt.payload.decode("utf-8"))["user"])
+        except (ValueError, KeyError, TypeError, UnicodeDecodeError):
+            self._reply(addr, make_packet(MessageType.AUTH_FAIL, b"bad credentials payload"))
+            return
+        now = time.monotonic()
+        self._challenges = {n: c for n, c in self._challenges.items() if c[1] > now}
+        nonce = secrets.token_hex(16)
+        self._challenges[nonce] = (username, now + CHALLENGE_TIMEOUT, None)
+        payload = json.dumps({"nonce": nonce, "salt": self.users.salt(username)})
+        self._reply(addr, make_packet(MessageType.CHALLENGE, payload.encode("utf-8")))
 
     def _handle_auth(self, pkt: Packet, addr: tuple[str, int]) -> None:
         try:
             creds = json.loads(pkt.payload.decode("utf-8"))
-            username, pw_hash = creds["user"], creds["pass"]
-        except (ValueError, KeyError, UnicodeDecodeError):
+            username, nonce, proof = str(creds["user"]), str(creds["nonce"]), str(creds["proof"])
+        except (ValueError, KeyError, TypeError, UnicodeDecodeError):
             self._reply(addr, make_packet(MessageType.AUTH_FAIL, b"bad credentials payload"))
             return
-        if not self.users.verify(username, pw_hash):
+        challenge = self._challenges.pop(nonce, None)  # each nonce is answered once
+        if (challenge is None or challenge[0] != username
+                or challenge[1] < time.monotonic()
+                or not self.users.verify(username, nonce, proof)):
             known = ", ".join(self.users.usernames()) or "none"
             self._log(f"auth failed for user {username!r} from {addr[0]} "
                       f"(users file {self.users.path.resolve()}, known users: {known})")
             self._reply(addr, make_packet(MessageType.AUTH_FAIL, b"invalid credentials"))
             return
-        session_id = new_session_id()
-        with self._lock:
-            self._sessions[session_id] = username
-        self._log(f"user {username!r} authenticated from {addr[0]}:{addr[1]}")
+        session_id = challenge[2]
+        if session_id is None:  # first valid answer: open a session
+            now = time.monotonic()
+            session_id = new_session_id()
+            with self._lock:
+                self._sessions = {s: v for s, v in self._sessions.items()
+                                  if now - v[1] <= SESSION_TIMEOUT}
+                self._sessions[session_id] = (username, now)
+            self._offers = {s: o for s, o in self._offers.items() if s in self._sessions}
+            self._log(f"user {username!r} authenticated from {addr[0]}:{addr[1]}")
+        # keep the answered challenge: an AUTH re-sent because AUTH_OK got lost
+        # gets the same session until the challenge expires
+        self._challenges[nonce] = (username, challenge[1], session_id)
         self._reply(addr, make_packet(MessageType.AUTH_OK, username.encode("utf-8"),
                                        session_id=session_id))
 
@@ -248,10 +290,8 @@ class FCPServer:
         assembler = ChunkAssembler(total=offer["chunks"], sha256=offer["sha256"], dest=dest)
         final = recv_chunks(self._sock, addr, assembler, pkt.session_id, timeout=DEFAULT_TIMEOUT)
         self._log(f"stored {final} ({final.stat().st_size} bytes, sha256 verified)")
+        with self._lock:
+            self._sessions[pkt.session_id] = (user, time.monotonic())  # a long transfer is activity
 
     def _reply(self, addr: tuple[str, int], pkt: Packet) -> None:
         self._sock.sendto(pkt.encode(), addr)
-
-
-def client_auth_payload(username: str, password: str) -> bytes:
-    return json.dumps({"user": username, "pass": hash_password(password)}).encode("utf-8")

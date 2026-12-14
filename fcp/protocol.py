@@ -39,7 +39,7 @@ MAX_RETRIES = 10
 
 
 class MessageType(IntEnum):
-    AUTH = 0x01        # client -> server: username + password hash
+    AUTH = 0x01        # client -> server: JSON {user,nonce,proof} answering a CHALLENGE
     AUTH_OK = 0x02     # server -> client: session id granted
     AUTH_FAIL = 0x03  # server -> client: rejected
     LIST_REQ = 0x04    # client -> server: request file listing
@@ -47,6 +47,8 @@ class MessageType(IntEnum):
     FILE_OFFER = 0x06  # client -> server: JSON offer {id,name,size,sha256,chunks}
     FILE_ACCEPT = 0x07  # server -> client: transfer approved
     FILE_REJECT = 0x08  # server -> client: transfer rejected
+    CHALLENGE_REQ = 0x09  # client -> server: JSON {user}, asks for a login challenge
+    CHALLENGE = 0x0A   # server -> client: JSON {nonce,salt}, answered by AUTH
     CHUNK = 0x10       # client -> server: raw file chunk, seq = chunk index
     CHUNK_ACK = 0x11   # server -> client: seq of the accepted chunk
     TRANSFER_DONE = 0x12  # client -> server: all chunks sent

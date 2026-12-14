@@ -27,8 +27,8 @@ from .protocol import (
     make_packet,
     sha256_file,
 )
-from .server import client_auth_payload
 from .transfer import send_file
+from .users import auth_proof, login_key
 
 
 class ClientError(Exception):
@@ -96,13 +96,17 @@ class FCPClient:
         raise ClientError("peer did not answer in time")
 
     def authenticate(self, username: str, password: str) -> str:
-        reply = self._request(make_packet(MessageType.AUTH,
-                                          client_auth_payload(username, password)),
+        """Challenge-response login: the password never leaves this host."""
+        reply = self._request(make_packet(MessageType.CHALLENGE_REQ,
+                                          json.dumps({"user": username}).encode("utf-8")),
+                              (MessageType.CHALLENGE,))
+        challenge = json.loads(reply.payload.decode("utf-8"))
+        proof = auth_proof(login_key(password, challenge["salt"]), challenge["nonce"])
+        answer = {"user": username, "nonce": challenge["nonce"], "proof": proof}
+        reply = self._request(make_packet(MessageType.AUTH, json.dumps(answer).encode("utf-8")),
                               (MessageType.AUTH_OK, MessageType.AUTH_FAIL))
         if reply.msg_type == MessageType.AUTH_FAIL:
             raise ClientError(reply.payload.decode(errors="replace"))
-        if reply.msg_type != MessageType.AUTH_OK:
-            raise ClientError(f"unexpected reply: {reply.msg_type.name}")
         self.session_id = reply.session_id
         self.username = reply.payload.decode("utf-8")
         return self.username
@@ -140,8 +144,12 @@ class FCPClient:
         reply = self._request(make_packet(MessageType.FILE_OFFER,
                                           json.dumps(offer).encode("utf-8"),
                                           session_id=self.session_id),
-                              (MessageType.FILE_ACCEPT, MessageType.FILE_REJECT),
+                              (MessageType.FILE_ACCEPT, MessageType.FILE_REJECT,
+                               MessageType.AUTH_FAIL),
                               approve_timeout)
+        if reply.msg_type == MessageType.AUTH_FAIL:
+            self.session_id = 0
+            raise ClientError("session expired, authenticate again")
         if reply.msg_type == MessageType.FILE_REJECT:
             raise ClientError("transfer rejected: " + reply.payload.decode(errors="replace"))
         return offer

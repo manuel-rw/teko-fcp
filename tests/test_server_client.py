@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import socket
@@ -14,7 +15,7 @@ from fcp.client import ClientError, FCPClient
 from fcp.protocol import MessageType, Packet, make_packet, sha256_file
 from fcp.server import FCPServer
 from fcp.transfer import send_file
-from fcp.users import UserStore, hash_password
+from fcp.users import UserStore, auth_proof, login_key
 
 
 class TestUserStore(unittest.TestCase):
@@ -22,12 +23,27 @@ class TestUserStore(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             store = UserStore(Path(d) / "users.json")
             store.add_user("alice", "secret")
-            self.assertTrue(store.verify("alice", hash_password("secret")))
-            self.assertFalse(store.verify("alice", hash_password("wrong")))
-            self.assertFalse(store.verify("bob", hash_password("secret")))
+
+            def answer(password, nonce="n1"):
+                return auth_proof(login_key(password, store.salt("alice")), nonce)
+
+            self.assertTrue(store.verify("alice", "n1", answer("secret")))
+            self.assertFalse(store.verify("alice", "n1", answer("wrong")))
+            self.assertFalse(store.verify("alice", "n2", answer("secret")))  # bound to its nonce
+            self.assertFalse(store.verify("bob", "n1", answer("secret")))
             # persisted across instances
             store2 = UserStore(Path(d) / "users.json")
-            self.assertTrue(store2.verify("alice", hash_password("secret")))
+            self.assertTrue(store2.verify("alice", "n1", answer("secret")))
+
+    def test_existing_users_file_still_works(self):
+        """users.json files written before challenge-response logins stay valid."""
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "users.json"
+            inner = hashlib.sha256(b"secret").hexdigest()
+            old_hash = hashlib.sha256(("salt" + inner).encode()).hexdigest()
+            path.write_text(json.dumps({"alice": {"salt": "salt", "hash": old_hash}}))
+            proof = auth_proof(login_key("secret", "salt"), "n1")
+            self.assertTrue(UserStore(path).verify("alice", "n1", proof))
 
     def test_rejects_empty(self):
         with tempfile.TemporaryDirectory() as d:
@@ -271,6 +287,66 @@ class TestServerClientEndToEnd(unittest.TestCase):
         with self.assertRaisesRegex(ClientError, "nothing is listening"):
             self.client.offer_file(src, approve_timeout=5)
         self.assertLess(time.monotonic() - start, 2)
+
+    def test_recorded_login_cannot_be_replayed(self):
+        """Regression: the client sent sha256(password), the same on every login,
+        so one recorded login packet worked like the password forever."""
+        recorded = []
+        dispatch = self.server._dispatch
+        self.server._dispatch = lambda pkt, addr: (recorded.append(pkt.encode()),
+                                                   dispatch(pkt, addr))
+        with mock.patch("fcp.server.CHALLENGE_TIMEOUT", 0.2, create=True):
+            self.client.authenticate("demo", "demo123")
+            time.sleep(0.3)  # later, an eavesdropper replays what went over the wire
+            attacker = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            attacker.settimeout(1.0)
+            for data in recorded:
+                attacker.sendto(data, ("127.0.0.1", self.port))
+            replies = []
+            try:
+                while True:
+                    replies.append(Packet.decode(attacker.recvfrom(65535)[0]).msg_type)
+            except socket.timeout:
+                pass
+            attacker.close()
+        self.assertNotIn(MessageType.AUTH_OK, replies)
+
+    def test_idle_session_expires(self):
+        """Regression: sessions were never removed until the server restarted."""
+        src = Path(self.tmp.name) / "late.txt"
+        src.write_bytes(b"x")
+        with mock.patch("fcp.server.SESSION_TIMEOUT", 0.3, create=True):
+            self.client.authenticate("demo", "demo123")
+            time.sleep(0.5)
+            with self.assertRaisesRegex(ClientError, "expired"):
+                self.client.list_files()
+            self.client.authenticate("demo", "demo123")
+            time.sleep(0.5)
+            with self.assertRaisesRegex(ClientError, "expired"):
+                self.client.offer_file(src, approve_timeout=3)
+
+    def test_connected_users_lists_live_sessions_only(self):
+        """The GTK users dialog calls this from its own thread."""
+        with mock.patch("fcp.server.SESSION_TIMEOUT", 0.3):
+            self.assertEqual(self.server.connected_users(), [])
+            self.client.authenticate("demo", "demo123")
+            self.assertEqual(self.server.connected_users(), ["demo"])
+            time.sleep(0.5)
+            self.assertEqual(self.server.connected_users(), [])  # expired
+
+    def test_challenge_does_not_reveal_which_users_exist(self):
+        raw = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        raw.settimeout(2.0)
+
+        def salt_for(user):
+            raw.sendto(make_packet(MessageType.CHALLENGE_REQ,
+                                   json.dumps({"user": user}).encode()).encode(),
+                       ("127.0.0.1", self.port))
+            return json.loads(Packet.decode(raw.recvfrom(65535)[0]).payload)["salt"]
+
+        self.assertEqual(salt_for("nobody"), salt_for("nobody"))  # stable, like a real salt
+        self.assertEqual(len(salt_for("nobody")), len(salt_for("demo")))
+        raw.close()
 
     def test_wrong_password_rejected(self):
         with self.assertRaises(ClientError):

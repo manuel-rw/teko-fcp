@@ -48,8 +48,10 @@ python -m unittest discover -s tests -v  # test suite
 
 ```mermaid
 sequenceDiagram
-    A->>B: AUTH user + sha256(password)
-    B->>A: AUTH_OK session_id
+    A->>B: CHALLENGE_REQ user
+    B->>A: CHALLENGE one-time nonce + salt
+    A->>B: AUTH user + nonce + HMAC(sha256(salt + sha256(password)), nonce)
+    B->>A: AUTH_OK session_id (expires after 30 min idle)
     A->>B: LIST_REQ / FILE_OFFER {id,name,size,sha256,chunks}
     Note over B: approval dialog
     B->>A: FILE_ACCEPT, then CHUNK_ACK per CHUNK (seq ordered)

@@ -75,7 +75,9 @@ sequenceDiagram
     autonumber
     participant A as Client (sender)
     participant B as Server (receiver)
-    A->>B: AUTH (username, sha256(password))
+    A->>B: CHALLENGE_REQ (username)
+    B->>A: CHALLENGE (one-time nonce, salt)
+    A->>B: AUTH (username, nonce, HMAC(login key, nonce))
     B->>A: AUTH_OK (session_id)
     A->>B: LIST_REQ
     B->>A: LIST_RESP (JSON file list)
@@ -90,6 +92,15 @@ sequenceDiagram
     Note over B: reassemble in order + SHA-256 verify
     B->>A: DONE_ACK (file stored in ~/Downloads)
 ```
+
+**Login** is challenge-response, so the password never travels. `users.json` keeps a
+random salt and the login key `sha256(salt + sha256(password))` per user; the client
+derives that key from the password and the salt in the challenge and answers with
+`HMAC(login key, nonce)`. Each nonce is valid once for 30 s, so a recorded login can't
+be replayed later. Sessions expire after 30 minutes without activity. The login key
+alone is enough to log in, so keep `users.json` private (it is git-ignored). The
+session id still travels in clear text: someone who can read the traffic can use it
+until it expires.
 
 ### Transfer pipeline
 

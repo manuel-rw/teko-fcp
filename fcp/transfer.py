@@ -251,6 +251,10 @@ def recv_chunks(
                 sock.sendto(ack.encode(), addr)
             elif pkt.msg_type == MessageType.TRANSFER_DONE and pkt.session_id == session_id:
                 finished = True
+            elif pkt.msg_type == MessageType.FILE_OFFER and pkt.session_id == session_id:
+                # the sender is still offering, so our FILE_ACCEPT got lost: accept again
+                sock.sendto(make_packet(MessageType.FILE_ACCEPT, b"",
+                                        session_id=session_id).encode(), addr)
         try:
             result = assembler.finalize()
         except TransferError as exc:

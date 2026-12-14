@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from fcp.client import ClientError, FCPClient
 from fcp.protocol import MessageType, Packet, make_packet, sha256_file
 from fcp.server import FCPServer
+from fcp.transfer import send_file
 from fcp.users import UserStore, hash_password
 
 
@@ -178,6 +179,26 @@ class TestServerClientEndToEnd(unittest.TestCase):
                         side_effect=AssertionError("file hashed a second time")):
             info = self.client.send_file(src)
         self.assertEqual(info["sha256"], sha256_file(src))
+
+    def test_lost_file_accept_is_sent_again(self):
+        """Regression: FILE_ACCEPT went out once; if it was lost, the client kept
+        offering for 5 minutes while the waiting server ignored the offers."""
+        self.client.authenticate("demo", "demo123")
+        reply = self.server._reply
+
+        def lose_first_accept(addr, pkt):
+            if pkt.msg_type == MessageType.FILE_ACCEPT and not hasattr(self, "lost"):
+                self.lost = pkt
+                return
+            reply(addr, pkt)
+
+        self.server._reply = lose_first_accept
+        src = Path(self.tmp.name) / "y.bin"
+        src.write_bytes(b"data")
+        self.client.offer_file(src, approve_timeout=5)
+        send_file(self.client._sock, ("127.0.0.1", self.port), src, self.client.session_id)
+        self.assertEqual((self.downloads / "y.bin").read_bytes(), b"data")
+        self.assertEqual(len(self.offers), 1)  # no second approval dialog
 
     def test_offer_without_usable_file_name_rejected(self):
         self.client.authenticate("demo", "demo123")

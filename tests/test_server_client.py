@@ -234,6 +234,16 @@ class TestServerClientEndToEnd(unittest.TestCase):
                 self.assertEqual(self._offer_reply(name), MessageType.FILE_REJECT)
         self.assertEqual(self.offers, [])
 
+    def test_offer_with_hidden_characters_in_name_rejected(self):
+        """A right-to-left mark made 'invoice<RLO>fdp.exe' show as
+        'invoiceexe.pdf' in the approval dialog while saving an .exe;
+        escape codes could rewrite the terminal prompt."""
+        self.client.authenticate("demo", "demo123")
+        for name in ("invoice‮fdp.exe", "a\x1b[2Jb.txt"):
+            with self.subTest(name=name):
+                self.assertEqual(self._offer_reply(name), MessageType.FILE_REJECT)
+        self.assertEqual(self.offers, [])
+
     def test_wrong_password_rejected(self):
         with self.assertRaises(ClientError):
             self.client.authenticate("demo", "nope")

@@ -209,7 +209,9 @@ class FCPServer:
             offer = json.loads(pkt.payload.decode("utf-8"))
             offer["id"] = str(offer["id"])
             name = Path(offer["name"]).name  # strip any path components
-            if name in ("", ".."):  # would resolve to the download dir or its parent
+            # "" and ".." resolve to the download dir or its parent; control and
+            # bidi characters could disguise the name in the approval dialog
+            if name in ("", "..") or not name.isprintable():
                 raise ValueError("no usable file name")
             offer["name"] = name
             offer["size"] = int(offer["size"])

@@ -24,7 +24,6 @@ from .protocol import (
     Packet,
     count_chunks,
     make_packet,
-    sha256_file,
 )
 
 
@@ -46,21 +45,19 @@ def send_file(
     timeout: float = DEFAULT_TIMEOUT,
     max_retries: int = MAX_RETRIES,
     progress=None,
-) -> dict:
+) -> None:
     """Send *path* to *addr* over the connected UDP socket *sock*.
 
     Each chunk is sent once and resent only when its ACK is overdue.
     *progress*, if given, is called as ``progress(acked_chunks, total_chunks)``
     each time another percent of the chunks is acknowledged.
-    Returns a dict with name, size, sha256 and chunk count of the sent file.
+    Returns once the receiver confirmed the file's SHA-256 (sent in the offer).
     Raises :class:`SendCancelled` if the receiver rejects the transfer and
     :class:`TransferError` if chunks cannot be delivered reliably.
     """
     path = Path(path)
     if not path.is_file():
         raise TransferError(f"not a file: {path}")
-    size = path.stat().st_size
-    digest = sha256_file(path)
     total = count_chunks(path, chunk_size)
 
     base = 0                        # every chunk below base is acknowledged
@@ -126,8 +123,7 @@ def send_file(
         except (socket.timeout, ValueError):
             continue
         if pkt.msg_type == MessageType.DONE_ACK:
-            return {"name": path.name, "size": size, "sha256": digest,
-                    "chunks": total}
+            return
         if pkt.msg_type == MessageType.ERROR:
             raise TransferError(pkt.payload.decode(errors="replace"))
     raise TransferError("receiver did not confirm the completed transfer")

@@ -159,9 +159,10 @@ class FCPClient:
 
     def send_file(self, path: str | Path, progress=None,
                   window_size: int = DEFAULT_WINDOW_SIZE) -> dict:
-        """Offer and send *path*; returns transfer info on success."""
+        """Offer and send *path*; returns the offer (name, size, sha256, chunks)."""
         self.connect()
         offer = self.offer_file(path)
         assert self._sock is not None
-        return send_file(self._sock, (self.host, self.port), path, self.session_id,
-                         window_size=window_size, progress=progress)
+        send_file(self._sock, (self.host, self.port), path, self.session_id,
+                  window_size=window_size, progress=progress)
+        return offer

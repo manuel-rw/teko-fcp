@@ -6,11 +6,12 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from fcp.client import ClientError, FCPClient
-from fcp.protocol import MessageType, Packet, make_packet
+from fcp.protocol import MessageType, Packet, make_packet, sha256_file
 from fcp.server import FCPServer
 from fcp.users import UserStore, hash_password
 
@@ -166,6 +167,17 @@ class TestServerClientEndToEnd(unittest.TestCase):
         self.client.send_file(src, progress=save_mine_meanwhile)
         self.assertEqual(mine.read_bytes(), b"mine")
         self.assertEqual((self.downloads / "report (1).txt").read_bytes(), src.read_bytes())
+
+    def test_file_is_hashed_once_per_send(self):
+        """The offer already carries the SHA-256; the transfer engine used to
+        read and hash the whole file a second time."""
+        self.client.authenticate("demo", "demo123")
+        src = Path(self.tmp.name) / "once.bin"
+        src.write_bytes(os.urandom(3000))
+        with mock.patch("fcp.transfer.sha256_file", create=True,
+                        side_effect=AssertionError("file hashed a second time")):
+            info = self.client.send_file(src)
+        self.assertEqual(info["sha256"], sha256_file(src))
 
     def test_offer_without_usable_file_name_rejected(self):
         self.client.authenticate("demo", "demo123")

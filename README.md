@@ -38,6 +38,20 @@ python fcp.py
 `python fcp.py` alone starts the TUI. Useful flags: `--port`, `--host`,
 `--shared-dir`, `--users`, `--download-dir`, `--add-user NAME:PASSWORD`.
 
+## GTK desktop client (Linux, GNOME/Adwaita)
+
+A native **GTK 4 + libadwaita** app lives in [`clients/gtk`](clients/gtk/README.md)
+— real GNOME styling, no custom theme. The server (Host B) auto-starts and is
+managed from a dialog opened via the `Server: ON :port` button in the bottom
+bar; incoming transfers are approved with an `Adw.AlertDialog`. Remote servers
+open as closable tabs (`Adw.TabView`) via the `+` tab:
+
+```bash
+sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1
+cd clients/gtk
+python3 fcp_gtk.py
+```
+
 ## Qt6 desktop client (Linux)
 
 A PySide6 desktop app lives in [`clients/qt6`](clients/qt6/README.md) — one app

@@ -93,6 +93,9 @@ class TestServerClientEndToEnd(unittest.TestCase):
     def test_wrong_password_rejected(self):
         with self.assertRaises(ClientError):
             self.client.authenticate("demo", "nope")
+        events = " ".join(self._drain_events())
+        self.assertIn("auth failed for user 'demo'", events)
+        self.assertIn("known users: demo", events)
 
     def test_rejecting_server(self):
         self.server.stop()

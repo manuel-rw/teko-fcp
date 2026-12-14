@@ -159,7 +159,9 @@ class FCPServer:
             self._reply(addr, make_packet(MessageType.AUTH_FAIL, b"bad credentials payload"))
             return
         if not self.users.verify(username, pw_hash):
-            self._log(f"auth failed for user {username!r} from {addr[0]}")
+            known = ", ".join(self.users.usernames()) or "none"
+            self._log(f"auth failed for user {username!r} from {addr[0]} "
+                      f"(users file {self.users.path.resolve()}, known users: {known})")
             self._reply(addr, make_packet(MessageType.AUTH_FAIL, b"invalid credentials"))
             return
         session_id = new_session_id()

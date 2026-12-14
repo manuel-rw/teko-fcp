@@ -180,8 +180,11 @@ class TUI:
         shared = self._ask(f"shared directory [{self.shared_dir}]: ").strip() or self.shared_dir
         users = UserStore(self.users_file)
         if not users.usernames():
-            warn(f"no users in {self.users_file} yet - add one now")
+            warn(f"no users in {Path(self.users_file).resolve()} yet - add one now")
             self._add_user(users)
+        else:
+            info(f"users file: {Path(self.users_file).resolve()} "
+                 f"(known users: {', '.join(users.usernames())})")
         self.server = FCPServer("0.0.0.0", port, shared_dir=shared, users=users,
                                download_dir=self.download_dir,
                                approve=self.bridge.callback)
@@ -252,7 +255,12 @@ class TUI:
         try:
             name = self.client.authenticate(username, password)
             ok(f"authenticated as {name!r} on {host}:{port}")
-        except (ClientError, OSError) as exc:
+        except ClientError as exc:
+            err(f"connect failed: {exc} (check username/password against the "
+                f"server's users file)")
+            self.client.close()
+            self.client = None
+        except OSError as exc:
             err(f"connect failed: {exc}")
             self.client.close()
             self.client = None

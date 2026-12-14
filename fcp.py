@@ -36,12 +36,13 @@ def main() -> int:
 
     if args.add_user:
         name, sep, password = args.add_user.partition(":")
-        if not sep:
+        name, password = name.strip(), password.strip()
+        if not sep or not name or not password:
             print("error: --add-user expects NAME:PASSWORD", file=sys.stderr)
             return 2
         store = UserStore(args.users)
         store.add_user(name, password)
-        print(f"user {name!r} added to {args.users}")
+        print(f"user {name!r} added to {Path(args.users).resolve()}")
         return 0
 
     download_dir = Path(args.download_dir).expanduser() if args.download_dir else None

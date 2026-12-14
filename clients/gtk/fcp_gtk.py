@@ -447,21 +447,17 @@ class FcpApp(Adw.Application):
             self.bridge = ApprovalBridge(self.win)
             self.server_dialog = ServerDialog(self)
             GLib.idle_add(self.start_server, self.port, "shared",
-                          str(Path.home() / "Downloads"), "users.json", True)
+                          str(Path.home() / "Downloads"), "users.json")
         self.win.present()
 
-    def start_server(self, port: int, shared: str, downloads: str, users_file: str,
-                     auto: bool = False) -> bool:
+    def start_server(self, port: int, shared: str, downloads: str, users_file: str) -> bool:
         if self.server and self.server.running:
             return GLib.SOURCE_REMOVE
         users_path = Path(users_file)
         users = UserStore(users_path)
         if not users.usernames():
-            if auto and not users_path.exists():
-                users.add_user("demo", "demo123")
-                self._log(f"created {users_path.resolve()} with demo account 'demo'/'demo123'")
-            else:
-                self._log(f"WARNING: no users in {users_path.resolve()} yet")
+            self._log(f"WARNING: no users in {users_path.resolve()} yet - "
+                      "add one via 'Add user...' before clients can log in")
         self.server = FCPServer("0.0.0.0", port, shared_dir=shared, users=users,
                                download_dir=downloads, approve=self.bridge.callback)
         self.server.start()

@@ -35,6 +35,10 @@ class ClientError(Exception):
     pass
 
 
+class TransferRejected(ClientError):
+    """The receiving host declined the file offer."""
+
+
 class FCPClient:
     def __init__(self, host: str, port: int, timeout: float = DEFAULT_TIMEOUT):
         self.host = host
@@ -43,10 +47,6 @@ class FCPClient:
         self.session_id = 0
         self.username: Optional[str] = None
         self._sock: Optional[socket.socket] = None
-
-    @property
-    def connected(self) -> bool:
-        return self._sock is not None
 
     def connect(self) -> None:
         if self._sock is None:
@@ -151,7 +151,7 @@ class FCPClient:
             self.session_id = 0
             raise ClientError("session expired, authenticate again")
         if reply.msg_type == MessageType.FILE_REJECT:
-            raise ClientError("transfer rejected: " + reply.payload.decode(errors="replace"))
+            raise TransferRejected("transfer rejected: " + reply.payload.decode(errors="replace"))
         return offer
 
     def send_file(self, path: str | Path, progress=None,

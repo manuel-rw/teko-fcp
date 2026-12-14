@@ -28,7 +28,6 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from .protocol import (
-    CHUNK_SIZE,
     DEFAULT_TIMEOUT,
     MessageType,
     Packet,
@@ -56,7 +55,6 @@ class FCPServer:
         download_dir: where accepted incoming files are stored.
         approve: blocking callback ``(offer_dict, username) -> bool`` invoked
             for every FILE_OFFER; the transfer proceeds only on ``True``.
-        chunk_size: chunk size advertised/used for incoming transfers.
     """
 
     def __init__(
@@ -67,7 +65,6 @@ class FCPServer:
         users: UserStore,
         download_dir: str | Path,
         approve: Optional[ApproveCallback] = None,
-        chunk_size: int = CHUNK_SIZE,
     ):
         self.host = host
         self.port = port
@@ -75,7 +72,6 @@ class FCPServer:
         self.users = users
         self.download_dir = Path(download_dir)
         self.approve = approve or (lambda offer, user: True)
-        self.chunk_size = chunk_size
 
         self.events: "queue.Queue[str]" = queue.Queue()
         self._sock: Optional[socket.socket] = None
@@ -276,7 +272,7 @@ class FCPServer:
         if accepted:
             answer = make_packet(MessageType.FILE_ACCEPT, b"", session_id=pkt.session_id)
         else:
-            answer = make_packet(MessageType.FILE_REJECT, f"rejected: {offer['name']}".encode(),
+            answer = make_packet(MessageType.FILE_REJECT, offer["name"].encode(),
                                  session_id=pkt.session_id)
         self._offers[pkt.session_id] = (offer["id"], answer)
         self._reply(addr, answer)

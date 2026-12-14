@@ -374,7 +374,8 @@ class TestServerClientEndToEnd(unittest.TestCase):
         self.client.authenticate("demo", "demo123")
         src = Path(self.tmp.name) / "x.bin"
         src.write_bytes(b"data")
-        with self.assertRaises(ClientError):
+        from fcp.client import TransferRejected  # the TUI shows this as a warning
+        with self.assertRaisesRegex(TransferRejected, r"^transfer rejected: x\.bin$"):
             self.client.send_file(src)
         self.assertFalse((self.downloads / "x.bin").exists())
 

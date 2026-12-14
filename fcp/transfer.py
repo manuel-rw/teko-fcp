@@ -31,10 +31,6 @@ class TransferError(Exception):
     """Raised when a transfer cannot be completed."""
 
 
-class SendCancelled(Exception):
-    """Raised when the receiver rejects or aborts the transfer."""
-
-
 def send_file(
     sock: socket.socket,
     addr: tuple[str, int],
@@ -52,8 +48,7 @@ def send_file(
     *progress*, if given, is called as ``progress(acked_chunks, total_chunks)``
     each time another percent of the chunks is acknowledged.
     Returns once the receiver confirmed the file's SHA-256 (sent in the offer).
-    Raises :class:`SendCancelled` if the receiver rejects the transfer and
-    :class:`TransferError` if chunks cannot be delivered reliably.
+    Raises :class:`TransferError` if chunks cannot be delivered reliably.
     """
     path = Path(path)
     if not path.is_file():
@@ -92,8 +87,6 @@ def send_file(
             except ValueError:
                 continue  # corrupted packet, ignore and rely on retransmission
 
-            if pkt.msg_type == MessageType.FILE_REJECT:
-                raise SendCancelled(pkt.payload.decode(errors="replace"))
             if pkt.msg_type == MessageType.ERROR:
                 raise TransferError(pkt.payload.decode(errors="replace"))
             if (pkt.msg_type == MessageType.CHUNK_ACK and pkt.session_id == session_id

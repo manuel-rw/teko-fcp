@@ -21,7 +21,6 @@ from enum import IntEnum
 from pathlib import Path
 
 MAGIC = b"FCP1"
-PROTOCOL_VERSION = 1
 
 # Header without the checksum field: magic, type, session, seq, total, len.
 _HEADER_FMT = ">4sBIII I".replace(" ", "")

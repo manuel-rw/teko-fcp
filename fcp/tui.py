@@ -19,9 +19,8 @@ import sys
 import threading
 from pathlib import Path
 
-from .client import ClientError, FCPClient
+from .client import ClientError, FCPClient, TransferRejected
 from .server import FCPServer
-from .transfer import SendCancelled, TransferError
 from .users import UserStore
 
 DEFAULT_PORT = 5000
@@ -38,13 +37,6 @@ def _paint(text: str, *styles: str) -> str:
         return text
     prefix = "".join(_COLORS.get(s, "") for s in styles)
     return f"{prefix}{text}{_COLORS['reset']}" if prefix else text
-
-
-def clear() -> None:
-    if os.name == "nt":
-        os.system("cls")
-    else:
-        os.system("clear")
 
 
 def info(msg: str) -> None:
@@ -338,8 +330,8 @@ class TUI:
             r = outcome["result"]
             ok(f"sent {r['name']} ({r['size']} bytes, {r['chunks']} chunks, "
                f"sha256 {r['sha256'][:16]}...) - verified by receiver")
-        elif isinstance(outcome.get("error"), SendCancelled):
-            warn(f"receiver rejected the transfer: {outcome['error']}")
+        elif isinstance(outcome.get("error"), TransferRejected):
+            warn(str(outcome["error"]))
         else:
             err(f"transfer failed: {outcome.get('error')}")
 

@@ -4,6 +4,7 @@ import socket
 import sys
 import tempfile
 import threading
+import tracemalloc
 import unittest
 from pathlib import Path
 
@@ -30,6 +31,27 @@ class _Wire:
 
     def __getattr__(self, name):
         return getattr(self._sock, name)
+
+
+class _AckEverything:
+    """Fake socket: acknowledges every chunk and TRANSFER_DONE at once."""
+
+    def __init__(self):
+        self._replies = []
+
+    def sendto(self, data, addr):
+        pkt = Packet.decode(data)
+        reply = (MessageType.CHUNK_ACK if pkt.msg_type == MessageType.CHUNK
+                 else MessageType.DONE_ACK)
+        self._replies.append(make_packet(reply, session_id=pkt.session_id,
+                                         seq=pkt.seq).encode())
+        return len(data)
+
+    def settimeout(self, timeout):
+        pass
+
+    def recvfrom(self, size):
+        return self._replies.pop(0), ("127.0.0.1", 9)
 
 
 class TestChunkAssembler(unittest.TestCase):
@@ -171,6 +193,20 @@ class TestLoopbackTransfer(unittest.TestCase):
         received, sent = self._run_transfer(payload, lose_every=7)
         self.assertEqual(received, payload)
         self.assertLess(sent, 2 * 40)
+
+    def test_sender_streams_file_from_disk(self):
+        """Regression: the sender kept every chunk of the file in memory."""
+        size = 8 * 2**20
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / "big.bin"
+            src.write_bytes(os.urandom(size))
+            tracemalloc.start()
+            try:
+                send_file(_AckEverything(), ("127.0.0.1", 9), src, 1)
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+        self.assertLess(peak, size // 2)
 
     def test_duplicate_chunks_still_acked_until_done(self):
         """Regression: after the assembler is complete, a retransmitted

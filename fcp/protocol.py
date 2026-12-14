@@ -19,7 +19,6 @@ import zlib
 from dataclasses import dataclass, field
 from enum import IntEnum
 from pathlib import Path
-from typing import Iterator, Optional
 
 MAGIC = b"FCP1"
 PROTOCOL_VERSION = 1
@@ -33,7 +32,6 @@ HEADER_SIZE = _HEADER_SIZE + CHECKSUM_SIZE  # 25 bytes
 # A chunk payload must fit into a single UDP datagram together with the
 # header, staying below the typical 1500 byte MTU.
 CHUNK_SIZE = 1400
-MAX_PAYLOAD = 65507 - HEADER_SIZE  # max UDP payload on IPv4
 
 DEFAULT_WINDOW_SIZE = 16
 DEFAULT_TIMEOUT = 0.5  # seconds
@@ -118,20 +116,6 @@ def sha256_file(path: str | Path, chunk_size: int = 1024 * 1024) -> str:
         for block in iter(lambda: fh.read(chunk_size), b""):
             digest.update(block)
     return digest.hexdigest()
-
-
-def chunk_file(path: str | Path, chunk_size: int = CHUNK_SIZE) -> Iterator[tuple[int, bytes]]:
-    """Yield ``(seq, chunk)`` pairs for *path* in order, starting at seq 0."""
-    if chunk_size <= 0 or chunk_size > MAX_PAYLOAD:
-        raise ValueError(f"chunk_size must be in 1..{MAX_PAYLOAD}")
-    with open(path, "rb") as fh:
-        seq = 0
-        while True:
-            chunk = fh.read(chunk_size)
-            if not chunk:
-                break
-            yield seq, chunk
-            seq += 1
 
 
 def count_chunks(path: str | Path, chunk_size: int = CHUNK_SIZE) -> int:

@@ -12,7 +12,6 @@ from fcp.protocol import (
     MAGIC,
     MessageType,
     Packet,
-    chunk_file,
     count_chunks,
     make_packet,
     sha256_bytes,
@@ -74,53 +73,24 @@ class TestPacketCodec(unittest.TestCase):
 
 
 class TestChunking(unittest.TestCase):
-    def test_chunk_file_small(self):
+    def _count(self, data: bytes, **kwargs) -> int:
         with tempfile.NamedTemporaryFile(delete=False) as fh:
-            fh.write(b"hello")
+            fh.write(data)
             path = fh.name
         try:
-            chunks = list(chunk_file(path, chunk_size=2))
-            self.assertEqual([c for _, c in chunks], [b"he", b"ll", b"o"])
-            self.assertEqual([s for s, _ in chunks], [0, 1, 2])
+            return count_chunks(path, **kwargs)
         finally:
             os.unlink(path)
 
-    def test_chunk_file_empty(self):
-        with tempfile.NamedTemporaryFile(delete=False) as fh:
-            path = fh.name
-        try:
-            self.assertEqual(list(chunk_file(path)), [])
-            self.assertEqual(count_chunks(path), 1)
-        finally:
-            os.unlink(path)
+    def test_empty_file_is_one_chunk(self):
+        self.assertEqual(self._count(b""), 1)
 
-    def test_chunk_file_exact_multiple(self):
-        with tempfile.NamedTemporaryFile(delete=False) as fh:
-            fh.write(b"abcd")
-            path = fh.name
-        try:
-            chunks = list(chunk_file(path, chunk_size=2))
-            self.assertEqual(len(chunks), 2)
-            self.assertEqual(count_chunks(path, chunk_size=2), 2)
-        finally:
-            os.unlink(path)
+    def test_exact_multiple(self):
+        self.assertEqual(self._count(b"abcd", chunk_size=2), 2)
 
-    def test_chunk_file_large_default_size(self):
-        size = CHUNK_SIZE * 3 + 17
-        with tempfile.NamedTemporaryFile(delete=False) as fh:
-            fh.write(os.urandom(size))
-            path = fh.name
-        try:
-            chunks = list(chunk_file(path))
-            self.assertEqual(count_chunks(path), 4)
-            with open(path, "rb") as fh:
-                self.assertEqual(b"".join(c for _, c in chunks), fh.read())
-        finally:
-            os.unlink(path)
-
-    def test_invalid_chunk_size(self):
-        with self.assertRaises(ValueError):
-            list(chunk_file(__file__, chunk_size=0))
+    def test_partial_last_chunk(self):
+        self.assertEqual(self._count(b"hello", chunk_size=2), 3)
+        self.assertEqual(self._count(os.urandom(CHUNK_SIZE * 3 + 17)), 4)
 
 
 class TestHashing(unittest.TestCase):

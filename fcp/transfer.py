@@ -22,7 +22,6 @@ from .protocol import (
     MAX_RETRIES,
     MessageType,
     Packet,
-    chunk_file,
     count_chunks,
     make_packet,
     sha256_file,
@@ -64,55 +63,54 @@ def send_file(
     digest = sha256_file(path)
     total = count_chunks(path, chunk_size)
 
-    chunks = list(chunk_file(path, chunk_size))
-    if not chunks:
-        chunks = [(0, b"")]  # empty file travels as a single empty chunk
     base = 0                        # every chunk below base is acknowledged
     acked: set[int] = set()         # acknowledged chunks above base
     sent_at: dict[int, float] = {}  # when each chunk in the window was last sent
     retries, shown = 0, -1
 
-    while base < total:
-        now = time.monotonic()
-        for seq in range(base, min(base + window_size, total)):
-            # send each chunk once; resend only when its ACK is overdue
-            if seq not in acked and (seq not in sent_at or now - sent_at[seq] >= timeout):
-                pkt = make_packet(MessageType.CHUNK, chunks[seq][1], session_id=session_id,
-                                  seq=seq, total=total)
-                sock.sendto(pkt.encode(), addr)
-                sent_at[seq] = now
+    with open(path, "rb") as fh:  # read each chunk when it is sent, not all up front
+        while base < total:
+            now = time.monotonic()
+            for seq in range(base, min(base + window_size, total)):
+                # send each chunk once; resend only when its ACK is overdue
+                if seq not in acked and (seq not in sent_at or now - sent_at[seq] >= timeout):
+                    fh.seek(seq * chunk_size)
+                    pkt = make_packet(MessageType.CHUNK, fh.read(chunk_size),
+                                      session_id=session_id, seq=seq, total=total)
+                    sock.sendto(pkt.encode(), addr)
+                    sent_at[seq] = now
 
-        sock.settimeout(timeout)
-        try:
-            data, _ = sock.recvfrom(65535)
-            pkt = Packet.decode(data)
-        except socket.timeout:
-            retries += 1
-            if retries > max_retries:
-                raise TransferError(
-                    f"receiver not responding after {max_retries} retries "
-                    f"({base + len(acked)}/{total} chunks acked)"
-                )
-            continue
-        except ValueError:
-            continue  # corrupted packet, ignore and rely on retransmission
+            sock.settimeout(timeout)
+            try:
+                data, _ = sock.recvfrom(65535)
+                pkt = Packet.decode(data)
+            except socket.timeout:
+                retries += 1
+                if retries > max_retries:
+                    raise TransferError(
+                        f"receiver not responding after {max_retries} retries "
+                        f"({base + len(acked)}/{total} chunks acked)"
+                    )
+                continue
+            except ValueError:
+                continue  # corrupted packet, ignore and rely on retransmission
 
-        if pkt.msg_type == MessageType.FILE_REJECT:
-            raise SendCancelled(pkt.payload.decode(errors="replace"))
-        if pkt.msg_type == MessageType.ERROR:
-            raise TransferError(pkt.payload.decode(errors="replace"))
-        if (pkt.msg_type == MessageType.CHUNK_ACK and pkt.session_id == session_id
-                and base <= pkt.seq < total and pkt.seq not in acked):
-            acked.add(pkt.seq)
-            retries = 0
-            while base in acked:  # slide the window, forget what is behind it
-                acked.discard(base)
-                sent_at.pop(base, None)
-                base += 1
-            pct = (base + len(acked)) * 100 // total
-            if progress and pct != shown:  # at most ~100 calls, even for huge files
-                shown = pct
-                progress(base + len(acked), total)
+            if pkt.msg_type == MessageType.FILE_REJECT:
+                raise SendCancelled(pkt.payload.decode(errors="replace"))
+            if pkt.msg_type == MessageType.ERROR:
+                raise TransferError(pkt.payload.decode(errors="replace"))
+            if (pkt.msg_type == MessageType.CHUNK_ACK and pkt.session_id == session_id
+                    and base <= pkt.seq < total and pkt.seq not in acked):
+                acked.add(pkt.seq)
+                retries = 0
+                while base in acked:  # slide the window, forget what is behind it
+                    acked.discard(base)
+                    sent_at.pop(base, None)
+                    base += 1
+                pct = (base + len(acked)) * 100 // total
+                if progress and pct != shown:  # at most ~100 calls, even for huge files
+                    shown = pct
+                    progress(base + len(acked), total)
 
     # All chunks acknowledged: announce completion and wait for the final
     # verdict.  Stale duplicate ACKs may still be queued in the socket, so

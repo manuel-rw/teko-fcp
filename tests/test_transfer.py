@@ -1,0 +1,131 @@
+import os
+import socket
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from fcp.protocol import CHUNK_SIZE, MessageType, sha256_file
+from fcp.transfer import ChunkAssembler, TransferError, recv_chunks, send_file
+
+
+class TestChunkAssembler(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.dest = Path(self.tmpdir.name) / "out.bin"
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def test_in_order_reassembly(self):
+        data = os.urandom(3000)
+        asm = ChunkAssembler(total=3, sha256=__import__("hashlib").sha256(data).hexdigest(),
+                             dest=self.dest)
+        asm.add(0, data[:1000])
+        asm.add(1, data[1000:2000])
+        asm.add(2, data[2000:])
+        self.assertTrue(asm.complete)
+        asm.finalize()
+        self.assertEqual(self.dest.read_bytes(), data)
+
+    def test_out_of_order_reassembly(self):
+        data = os.urandom(3000)
+        import hashlib
+        asm = ChunkAssembler(total=3, sha256=hashlib.sha256(data).hexdigest(), dest=self.dest)
+        asm.add(2, data[2000:])
+        asm.add(0, data[:1000])
+        self.assertFalse(asm.complete)
+        asm.add(1, data[1000:2000])
+        self.assertTrue(asm.complete)
+        asm.finalize()
+        self.assertEqual(self.dest.read_bytes(), data)
+
+    def test_sha_mismatch_rejected(self):
+        asm = ChunkAssembler(total=1, sha256="0" * 64, dest=self.dest)
+        asm.add(0, b"tampered")
+        with self.assertRaises(TransferError):
+            asm.finalize()
+        self.assertFalse(self.dest.exists())
+
+    def test_seq_out_of_range(self):
+        asm = ChunkAssembler(total=1, sha256="0" * 64, dest=self.dest)
+        with self.assertRaises(ValueError):
+            asm.add(5, b"x")
+
+    def test_finalize_incomplete(self):
+        asm = ChunkAssembler(total=2, sha256="0" * 64, dest=self.dest)
+        asm.add(0, b"x")
+        with self.assertRaises(TransferError):
+            asm.finalize()
+
+
+class TestLoopbackTransfer(unittest.TestCase):
+    """Full send/receive over real UDP sockets on localhost."""
+
+    def _run_transfer(self, payload: bytes, chunk_size: int):
+        tmpdir = tempfile.TemporaryDirectory()
+        src = Path(tmpdir.name) / "src.bin"
+        dst = Path(tmpdir.name) / "dst.bin"
+        src.write_bytes(payload)
+
+        rx_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        rx_sock.bind(("127.0.0.1", 0))
+        rx_port = rx_sock.getsockname()[1]
+        tx_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        tx_sock.bind(("127.0.0.1", 0))
+
+        from fcp.protocol import count_chunks
+        total = count_chunks(src, chunk_size)
+        asm = ChunkAssembler(total=total, sha256=sha256_file(src), dest=dst)
+        session_id = 1234
+
+        server_result = {}
+
+        def server():
+            server_result["path"] = recv_chunks(
+                rx_sock, tx_sock.getsockname(), asm, session_id, timeout=0.2,
+                idle_timeout=5.0)
+
+        t = threading.Thread(target=server)
+        t.start()
+        info = send_file(tx_sock, ("127.0.0.1", rx_port), src, session_id,
+                         chunk_size=chunk_size, timeout=0.2)
+        t.join(timeout=15)
+        rx_sock.close()
+        tx_sock.close()
+        received = dst.read_bytes() if dst.exists() else None
+        expected_sha = sha256_file(src)
+        tmpdir.cleanup()
+        return info, received, expected_sha
+
+    def test_small_file_single_chunk(self):
+        payload = b"hello fcp"
+        info, received, expected_sha = self._run_transfer(payload, CHUNK_SIZE)
+        self.assertEqual(info["chunks"], 1)
+        self.assertEqual(info["sha256"], expected_sha)
+        self.assertEqual(received, payload)
+
+    def test_multi_chunk_file(self):
+        payload = os.urandom(CHUNK_SIZE * 5 + 123)
+        info, received, expected_sha = self._run_transfer(payload, CHUNK_SIZE)
+        self.assertEqual(info["chunks"], 6)
+        self.assertEqual(received, payload)
+        self.assertEqual(info["sha256"], expected_sha)
+
+    def test_empty_file(self):
+        info, received, _ = self._run_transfer(b"", CHUNK_SIZE)
+        self.assertEqual(info["chunks"], 1)
+        self.assertEqual(received, b"")
+
+    def test_missing_file_raises(self):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        with self.assertRaises(TransferError):
+            send_file(sock, ("127.0.0.1", 9), "/nonexistent/file.bin", 1)
+        sock.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

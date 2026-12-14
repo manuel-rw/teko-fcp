@@ -1,0 +1,233 @@
+"""FCP transfer engine: reliable UDP file transfer on top of the wire protocol.
+
+The sender uses a sliding window: up to ``window_size`` chunks are in flight,
+each accepted chunk is acknowledged with a CHUNK_ACK, and unacknowledged
+chunks are retransmitted after a timeout.  The receiver reassembles chunks
+strictly in sequence order and verifies the whole-file SHA-256 digest.
+"""
+
+from __future__ import annotations
+
+import socket
+import time
+from pathlib import Path
+
+from .protocol import (
+    CHUNK_SIZE,
+    DEFAULT_TIMEOUT,
+    DEFAULT_WINDOW_SIZE,
+    MAX_RETRIES,
+    MessageType,
+    Packet,
+    chunk_file,
+    count_chunks,
+    make_packet,
+    sha256_file,
+)
+
+
+class TransferError(Exception):
+    """Raised when a transfer cannot be completed."""
+
+
+class SendCancelled(Exception):
+    """Raised when the receiver rejects or aborts the transfer."""
+
+
+def send_file(
+    sock: socket.socket,
+    addr: tuple[str, int],
+    path: str | Path,
+    session_id: int,
+    chunk_size: int = CHUNK_SIZE,
+    window_size: int = DEFAULT_WINDOW_SIZE,
+    timeout: float = DEFAULT_TIMEOUT,
+    max_retries: int = MAX_RETRIES,
+    progress=None,
+) -> dict:
+    """Send *path* to *addr* over the connected UDP socket *sock*.
+
+    *progress*, if given, is called as ``progress(sent_chunks, total_chunks)``.
+    Returns a dict with name, size, sha256 and chunk count of the sent file.
+    Raises :class:`SendCancelled` if the receiver rejects the transfer and
+    :class:`TransferError` if chunks cannot be delivered reliably.
+    """
+    path = Path(path)
+    if not path.is_file():
+        raise TransferError(f"not a file: {path}")
+    size = path.stat().st_size
+    digest = sha256_file(path)
+    total = count_chunks(path, chunk_size)
+
+    chunks = list(chunk_file(path, chunk_size))
+    if not chunks:
+        chunks = [(0, b"")]  # empty file travels as a single empty chunk
+    acked: set[int] = set()
+    retries = 0
+
+    while len(acked) < total:
+        # (Re)send every unacked chunk inside the window that starts at the
+        # lowest unacknowledged sequence number.
+        base = min(s for s in range(total) if s not in acked)
+        window = [s for s in range(base, min(base + window_size, total))
+                  if s not in acked]
+        for seq in window:
+            pkt = make_packet(MessageType.CHUNK, chunks[seq][1], session_id=session_id,
+                              seq=seq, total=total)
+            sock.sendto(pkt.encode(), addr)
+
+        if progress:
+            progress(len(acked), total)
+
+        sock.settimeout(timeout)
+        try:
+            data, _ = sock.recvfrom(65535)
+            pkt = Packet.decode(data)
+        except socket.timeout:
+            retries += 1
+            if retries > max_retries:
+                raise TransferError(
+                    f"receiver not responding after {max_retries} retries "
+                    f"({len(acked)}/{total} chunks acked)"
+                )
+            continue
+        except ValueError:
+            continue  # corrupted packet, ignore and rely on retransmission
+
+        if pkt.msg_type == MessageType.FILE_REJECT:
+            raise SendCancelled(pkt.payload.decode(errors="replace"))
+        if pkt.msg_type == MessageType.ERROR:
+            raise TransferError(pkt.payload.decode(errors="replace"))
+        if pkt.msg_type == MessageType.CHUNK_ACK and pkt.session_id == session_id:
+            if pkt.seq not in acked:
+                acked.add(pkt.seq)
+                retries = 0
+
+    # All chunks acknowledged: announce completion and wait for final verdict.
+    done = make_packet(MessageType.TRANSFER_DONE, b"", session_id=session_id, total=total)
+    for attempt in range(max_retries):
+        sock.sendto(done.encode(), addr)
+        sock.settimeout(timeout)
+        try:
+            data, _ = sock.recvfrom(65535)
+            pkt = Packet.decode(data)
+        except (socket.timeout, ValueError):
+            continue
+        if pkt.msg_type == MessageType.DONE_ACK:
+            return {"name": path.name, "size": size, "sha256": digest,
+                    "chunks": total}
+        if pkt.msg_type == MessageType.ERROR:
+            raise TransferError(pkt.payload.decode(errors="replace"))
+    raise TransferError("receiver did not confirm the completed transfer")
+
+
+class ChunkAssembler:
+    """Reassembles an incoming chunk stream in order and verifies integrity.
+
+    Every chunk is checksummed by the packet codec before it reaches this
+    class; here we validate the sequence number, buffer out-of-order chunks
+    and verify the final SHA-256 digest of the reconstructed file.
+    """
+
+    def __init__(self, total: int, sha256: str, dest: str | Path):
+        if total < 1:
+            raise ValueError("total must be >= 1")
+        self.total = total
+        self.sha256 = sha256
+        self.dest = Path(dest)
+        self._buffer: dict[int, bytes] = {}
+        self._next = 0  # next expected sequence number
+        self._received = 0
+
+    @property
+    def received(self) -> int:
+        return self._received
+
+    @property
+    def complete(self) -> bool:
+        return self._next >= self.total
+
+    def add(self, seq: int, data: bytes) -> int:
+        """Add chunk *seq*. Returns the number of chunks now received."""
+        if self.complete:
+            return self._received
+        if seq >= self.total:
+            raise ValueError(f"seq {seq} out of range (total={self.total})")
+        if seq not in self._buffer and seq >= self._next:
+            self._buffer[seq] = data
+            self._received += 1
+        # Advance over consecutive buffered chunks and write them out.
+        tmp = self.dest.with_suffix(self.dest.suffix + ".part")
+        with open(tmp, "ab") as fh:
+            while self._next in self._buffer:
+                fh.write(self._buffer.pop(self._next))
+                self._next += 1
+        return self._received
+
+    def finalize(self) -> Path:
+        """Verify the SHA-256 of the reconstructed file and move it into place."""
+        if not self.complete:
+            raise TransferError(
+                f"transfer incomplete: {self._received}/{self.total} chunks"
+            )
+        tmp = self.dest.with_suffix(self.dest.suffix + ".part")
+        actual = sha256_file(tmp)
+        if actual != self.sha256:
+            tmp.unlink(missing_ok=True)
+            raise TransferError(
+                f"SHA-256 mismatch: expected {self.sha256}, got {actual}"
+            )
+        tmp.replace(self.dest)
+        return self.dest
+
+
+def recv_chunks(
+    sock: socket.socket,
+    addr: tuple[str, int],
+    assembler: ChunkAssembler,
+    session_id: int,
+    timeout: float = DEFAULT_TIMEOUT,
+    idle_timeout: float = 30.0,
+) -> Path:
+    """Receive chunks from *addr* until the assembler is complete.
+
+    Every accepted chunk is answered with a CHUNK_ACK.  Returns the final
+    path once :meth:`ChunkAssembler.finalize` succeeds.
+    """
+    sock.settimeout(timeout)
+    last_activity = time.monotonic()
+    while not assembler.complete:
+        try:
+            data, from_addr = sock.recvfrom(65535)
+        except socket.timeout:
+            if time.monotonic() - last_activity > idle_timeout:
+                raise TransferError("receiver idle: sender went away")
+            continue
+        if from_addr[0] != addr[0]:
+            continue
+        try:
+            pkt = Packet.decode(data)
+        except ValueError:
+            continue  # corrupted datagram: drop it, sender retransmits
+        last_activity = time.monotonic()
+        if pkt.msg_type == MessageType.CHUNK and pkt.session_id == session_id:
+            try:
+                assembler.add(pkt.seq, pkt.payload)
+            except ValueError:
+                continue
+            ack = make_packet(MessageType.CHUNK_ACK, b"", session_id=session_id,
+                              seq=pkt.seq, total=pkt.total)
+            sock.sendto(ack.encode(), addr)
+        elif pkt.msg_type == MessageType.TRANSFER_DONE:
+            break
+    try:
+        result = assembler.finalize()
+        reply = make_packet(MessageType.DONE_ACK, b"", session_id=session_id)
+    except TransferError as exc:
+        result = None
+        reply = make_packet(MessageType.ERROR, str(exc).encode(),
+                            session_id=session_id)
+    sock.sendto(reply.encode(), addr)
+    if result is None:
+        raise TransferError("file verification failed on the receiver")
+    return result

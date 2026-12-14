@@ -5,12 +5,14 @@ list remote files and send files; Server uses the very same TUI to run the
 server and approve incoming transfers in a dialog.  Pure stdlib, works on
 Windows and Linux.
 
-A background thread continuously reads stdin into a queue so the main loop
-can answer server approval dialogs even while it is waiting for menu input.
+A background thread reads stdin (one line per request, getpass for
+passwords) so the main loop can answer server approval dialogs even while it
+is waiting for input.
 """
 
 from __future__ import annotations
 
+import getpass
 import os
 import queue
 import sys
@@ -62,18 +64,27 @@ def err(msg: str) -> None:
 
 
 class _InputReader(threading.Thread):
-    """Reads stdin lines into a queue so the main loop never blocks on input."""
+    """Reads one stdin line per request into a queue, so the main loop never
+    blocks on input and only this thread ever reads the keyboard."""
 
     def __init__(self) -> None:
         super().__init__(daemon=True)
+        self.requests: "queue.Queue[bool]" = queue.Queue()  # True: hide what is typed
         self.lines: "queue.Queue[str]" = queue.Queue()
 
     def run(self) -> None:
-        try:
-            for line in sys.stdin:
-                self.lines.put(line)
-        except ValueError:
-            pass  # stdin closed
+        while True:
+            hide = self.requests.get()
+            try:
+                if hide and sys.stdin.isatty():
+                    line = getpass.getpass("")  # no echo, on Windows too
+                else:
+                    line = sys.stdin.readline()
+                    if not line:
+                        return  # stdin closed
+            except (EOFError, ValueError):
+                return  # stdin closed
+            self.lines.put(line)
 
 
 class ApprovalBridge:
@@ -107,18 +118,24 @@ class TUI:
         self.bridge = ApprovalBridge()
         self.client: FCPClient | None = None
         self._reader = _InputReader()
+        self._line_requested = False
         self._stop_printer = threading.Event()
         self._printer: threading.Thread | None = None
 
     # ------------------------------------------------------------- input io
-    def _read_line(self) -> str:
+    def _read_line(self, hide: bool = False) -> str:
         """Wait for one input line, servicing approval dialogs meanwhile."""
         while True:
+            if not self._line_requested:  # an approval prompt may have used the last one
+                self._reader.requests.put(hide)
+                self._line_requested = True
             self._handle_approvals()
             try:
-                return self._reader.lines.get(timeout=0.2).rstrip("\n")
+                line = self._reader.lines.get(timeout=0.2)
             except queue.Empty:
                 continue
+            self._line_requested = False
+            return line.rstrip("\n")
 
     def _ask(self, prompt: str) -> str:
         """Print *prompt* and wait for one input line, servicing approvals."""
@@ -126,28 +143,10 @@ class TUI:
         return self._read_line()
 
     def _ask_password(self, prompt: str) -> str:
-        """Password prompt without echo.
-
-        Never use getpass here: the background stdin reader thread owns
-        sys.stdin, and getpass reading the tty directly races with it, which
-        ate the password line.  Instead read through the same queue and just
-        disable terminal echo on POSIX.
-        """
-        if os.name == "posix" and sys.stdin.isatty():
-            import termios
-            fd = sys.stdin.fileno()
-            old = termios.tcgetattr(fd)
-            print(_paint(prompt, "bold"), end="", flush=True)
-            try:
-                noecho = termios.tcgetattr(fd)
-                noecho[3] &= ~termios.ECHO
-                termios.tcsetattr(fd, termios.TCSADRAIN, noecho)
-                line = self._read_line()
-            finally:
-                termios.tcsetattr(fd, termios.TCSADRAIN, old)
-                print()
-            return line
-        return self._ask(prompt)
+        """Password prompt without echo: the reader thread uses getpass on a
+        terminal (it is the only thread reading stdin, so nothing races it)."""
+        print(_paint(prompt, "bold"), end="", flush=True)
+        return self._read_line(hide=True)
 
     # ------------------------------------------------------------------ loop
     def run(self) -> None:

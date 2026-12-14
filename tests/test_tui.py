@@ -3,9 +3,11 @@ import io
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -29,6 +31,38 @@ class TestTuiInput(unittest.TestCase):
             self.assertEqual(tui._ask_password("password: "), "s3cret")
         finally:
             sys.stdin = old_stdin
+
+    def test_password_hidden_on_a_terminal(self):
+        """Regression: on Windows the password prompt echoed what was typed."""
+        class Terminal(io.StringIO):
+            def isatty(self):
+                return True
+
+        tui = TUI(users_file="unused-users.json")
+        old_stdin = sys.stdin
+        sys.stdin = Terminal("typed visibly\n")
+        try:
+            with mock.patch("getpass.getpass", return_value="s3cret") as hidden:
+                tui._reader.start()
+                self.assertEqual(tui._ask_password("password: "), "s3cret")
+            hidden.assert_called_once()
+        finally:
+            sys.stdin = old_stdin
+
+    def test_approval_prompt_while_waiting_for_input(self):
+        """The approval prompt takes one line, the menu prompt gets the next."""
+        tui = TUI(users_file="unused-users.json")
+        done, answer = threading.Event(), {}
+        tui.bridge.pending.put(({"name": "a.txt", "size": 1, "chunks": 1}, "demo", done, answer))
+        old_stdin = sys.stdin
+        sys.stdin = io.StringIO("y\n4\n")
+        try:
+            tui._reader.start()
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(tui._ask("choose> "), "4")
+        finally:
+            sys.stdin = old_stdin
+        self.assertTrue(done.is_set() and answer["accept"])
 
     def test_ask_reads_lines_in_order(self):
         tui = TUI(users_file="unused-users.json")

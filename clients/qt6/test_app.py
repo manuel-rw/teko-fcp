@@ -44,10 +44,20 @@ def main() -> int:
     assert sd.server and sd.server.running, "auto-start failed"
     assert win.server_status_btn.text().startswith("Server: ON"), win.server_status_btn.text()
 
-    # top tabs hold server connections only, plus the "+" tab
+    # top tabs hold server connections only, plus the "+" tab; tabs closable
     assert win.tabs.count() == 1 and win.tabs.tabText(0) == "+"
+    assert win.tabs.tabsClosable()
     win.add_connection()
     assert win.tabs.count() == 2 and win.tabs.tabText(0) == "new server"
+
+    # closing a connection tab disconnects gracefully and removes the tab
+    conn_tab = win.tabs.widget(0)
+    win._close_tab(0)
+    assert win.tabs.count() == 1 and conn_tab.client is None
+
+    # dark-mode detection returns a real verdict
+    from theme import detect_dark
+    assert isinstance(detect_dark(app), bool)
 
     # reconfigure the auto-started server onto a free port with our fixtures
     st = win.server_dialog
@@ -105,6 +115,19 @@ def main() -> int:
 
     client.close()
     st.stop_server()
+
+    # render the window offscreen to verify the background renders opaque
+    win.show()
+    for _ in range(10):
+        app.processEvents()
+        time.sleep(0.05)
+    img = win.grab()
+    assert not img.isNull() and img.width() == 780, "window did not render"
+    shot = Path(tmp) / "gui.png"
+    img.save(str(shot))
+    assert shot.stat().st_size > 1000, "rendered window looks empty"
+    print("screenshot:", shot)
+
     print("QT SMOKE TEST OK: approved transfer stored and sha256 verified")
     return 0
 

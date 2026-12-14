@@ -30,7 +30,8 @@ class _WorkerSignals(QObject):
 class ServerConnectionTab(QWidget):
     """One tab per remote server: connect, list its files, send files to it."""
 
-    connected = Signal(str)  # tab title, e.g. "demo@127.0.0.1:5000"
+    connected = Signal(str)    # tab title, e.g. "demo@127.0.0.1:5000"
+    disconnected = Signal()     # session closed gracefully
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -58,9 +59,13 @@ class ServerConnectionTab(QWidget):
         self.send_btn = QPushButton("Send file...")
         self.send_btn.clicked.connect(self.send_file)
         self.send_btn.setEnabled(False)
+        self.disconnect_btn = QPushButton("Disconnect")
+        self.disconnect_btn.clicked.connect(self.disconnect)
+        self.disconnect_btn.setEnabled(False)
         buttons.addWidget(self.connect_btn)
         buttons.addWidget(self.list_btn)
         buttons.addWidget(self.send_btn)
+        buttons.addWidget(self.disconnect_btn)
 
         self.files_table = QTableWidget(0, 2)
         self.files_table.setHorizontalHeaderLabels(["name", "size"])
@@ -100,7 +105,20 @@ class ServerConnectionTab(QWidget):
         self.list_btn.setEnabled(True)
         self.send_btn.setEnabled(True)
         self.connect_btn.setEnabled(False)
+        self.disconnect_btn.setEnabled(True)
         self.connected.emit(title)
+
+    def disconnect(self) -> None:
+        """Gracefully close the session with this server."""
+        self.close_session()
+        self.files_table.setRowCount(0)
+        self.progress.setValue(0)
+        self.list_btn.setEnabled(False)
+        self.send_btn.setEnabled(False)
+        self.disconnect_btn.setEnabled(False)
+        self.connect_btn.setEnabled(True)
+        self._set_status("disconnected")
+        self.disconnected.emit()
 
     def list_files(self) -> None:
         if not self.client or not self.client.session_id:

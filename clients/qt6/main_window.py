@@ -23,6 +23,8 @@ class MainWindow(QMainWindow):
         self.resize(780, 600)
 
         self.tabs = QTabWidget()
+        self.tabs.setTabsClosable(True)
+        self.tabs.tabCloseRequested.connect(self._close_tab)
         self._plus_tab = NewServerTab(on_new=self.add_connection)
         self.tabs.addTab(self._plus_tab, "+")
         self.setCentralWidget(self.tabs)
@@ -51,9 +53,19 @@ class MainWindow(QMainWindow):
         """Open a new tab to connect to another server."""
         tab = ServerConnectionTab()
         tab.connected.connect(lambda title, t=tab: self._rename_tab(t, title))
+        tab.disconnected.connect(lambda t=tab: self._rename_tab(t, "new server"))
         index = self.tabs.count() - 1  # before the "+" tab
         self.tabs.insertTab(index, tab, "new server")
         self.tabs.setCurrentIndex(index)
+
+    def _close_tab(self, index: int) -> None:
+        """Close a server tab: disconnect gracefully; the '+' tab stays."""
+        w = self.tabs.widget(index)
+        if w is self._plus_tab or w is None:
+            return
+        if isinstance(w, ServerConnectionTab):
+            w.disconnect()
+        self.tabs.removeTab(index)
 
     def _rename_tab(self, tab: QWidget, title: str) -> None:
         i = self.tabs.indexOf(tab)

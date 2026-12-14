@@ -45,8 +45,9 @@ _DARK = {
 def _qss(c: dict[str, str]) -> str:
     return f"""
 * {{ font-family: "Cantarell", "Noto Sans", "Sans Serif"; color: {c['text']}; }}
-QMainWindow, QDialog {{ background: {c['window']}; }}
-QWidget {{ background: transparent; }}
+QMainWindow, QDialog, QTabWidget, #qt_tabwidget_stackedwidget {{
+    background: {c['window']};
+}}
 QGroupBox {{
     background: {c['base']}; border: 1px solid {c['border']};
     border-radius: 8px; margin-top: 14px; padding: 10px;
@@ -111,10 +112,37 @@ QDialogButtonBox QPushButton {{ min-width: 80px; }}
 """
 
 
+def _gnome_dark() -> bool | None:
+    """Ask GNOME (gsettings) for the color scheme; None if unavailable."""
+    import subprocess
+    try:
+        out = subprocess.run(
+            ["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"],
+            capture_output=True, text=True, timeout=3)
+        if out.returncode == 0 and out.stdout.strip():
+            return "dark" in out.stdout.lower()
+    except Exception:
+        pass
+    return None
+
+
+def detect_dark(app: QApplication) -> bool:
+    """Detect dark mode: Qt color scheme, then GNOME gsettings, then palette."""
+    scheme = app.styleHints().colorScheme()
+    if scheme == Qt.ColorScheme.Dark:
+        return True
+    if scheme == Qt.ColorScheme.Unknown:
+        gnome = _gnome_dark()
+        if gnome is not None:
+            return gnome
+        return app.palette().color(QPalette.ColorRole.Window).lightness() < 128
+    return False
+
+
 def apply_adwaita(app: QApplication) -> None:
     """Apply the Adwaita/GNOME 50 look: Fusion style + palette + QSS."""
     app.setStyle(QStyleFactory.create("Fusion"))
-    dark = app.styleHints().colorScheme() == Qt.ColorScheme.Dark
+    dark = detect_dark(app)
     c = _DARK if dark else _LIGHT
     palette = QPalette()
     palette.setColor(QPalette.ColorRole.Window, QColor(c["window"]))
@@ -128,3 +156,7 @@ def apply_adwaita(app: QApplication) -> None:
     palette.setColor(QPalette.ColorRole.PlaceholderText, QColor(c["disabled"]))
     app.setPalette(palette)
     app.setStyleSheet(_qss(c))
+    try:
+        app.styleHints().colorSchemeChanged.connect(lambda _scheme: apply_adwaita(app))
+    except RuntimeError:
+        pass

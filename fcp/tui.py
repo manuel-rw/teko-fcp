@@ -11,7 +11,6 @@ can answer server approval dialogs even while it is waiting for menu input.
 
 from __future__ import annotations
 
-import getpass
 import os
 import queue
 import sys
@@ -112,9 +111,8 @@ class TUI:
         self._printer: threading.Thread | None = None
 
     # ------------------------------------------------------------- input io
-    def _ask(self, prompt: str) -> str:
-        """Print *prompt* and wait for one input line, servicing approvals."""
-        print(_paint(prompt, "bold"), end="", flush=True)
+    def _read_line(self) -> str:
+        """Wait for one input line, servicing approval dialogs meanwhile."""
         while True:
             self._handle_approvals()
             try:
@@ -122,9 +120,33 @@ class TUI:
             except queue.Empty:
                 continue
 
+    def _ask(self, prompt: str) -> str:
+        """Print *prompt* and wait for one input line, servicing approvals."""
+        print(_paint(prompt, "bold"), end="", flush=True)
+        return self._read_line()
+
     def _ask_password(self, prompt: str) -> str:
-        if sys.stdin.isatty():
-            return getpass.getpass(prompt)
+        """Password prompt without echo.
+
+        Never use getpass here: the background stdin reader thread owns
+        sys.stdin, and getpass reading the tty directly races with it, which
+        ate the password line.  Instead read through the same queue and just
+        disable terminal echo on POSIX.
+        """
+        if os.name == "posix" and sys.stdin.isatty():
+            import termios
+            fd = sys.stdin.fileno()
+            old = termios.tcgetattr(fd)
+            print(_paint(prompt, "bold"), end="", flush=True)
+            try:
+                noecho = termios.tcgetattr(fd)
+                noecho[3] &= ~termios.ECHO
+                termios.tcsetattr(fd, termios.TCSADRAIN, noecho)
+                line = self._read_line()
+            finally:
+                termios.tcsetattr(fd, termios.TCSADRAIN, old)
+                print()
+            return line
         return self._ask(prompt)
 
     # ------------------------------------------------------------------ loop

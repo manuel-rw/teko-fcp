@@ -38,6 +38,19 @@ python fcp.py
 `python fcp.py` alone starts the TUI. Useful flags: `--port`, `--host`,
 `--shared-dir`, `--users`, `--download-dir`, `--add-user NAME:PASSWORD`.
 
+## Qt6 desktop client (Linux)
+
+A PySide6 desktop app lives in [`clients/qt6`](clients/qt6/README.md) — one app
+with a **Server (Host B)** tab (approval dialog for incoming transfers) and a
+**Client (Host A)** tab (authenticate, list, send with progress bar). It reuses
+the same `fcp` core library:
+
+```bash
+cd clients/qt6
+pip install -r requirements.txt
+python main.py
+```
+
 ## How it works
 
 ### Packet format

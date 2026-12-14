@@ -7,7 +7,9 @@ only UI implementation.
 
 ## Rules for agents
 
-- **Stdlib only.** No third-party dependencies; must run on Windows and Linux.
+- **Stdlib only for the core.** `fcp/` and `fcp.py` use no third-party packages and
+  must run on Windows and Linux. The Qt6 desktop client in `clients/qt6/` is the
+  only place with a dependency (PySide6, see `clients/qt6/requirements.txt`).
 - **Library vs. CLI:** never put UI code (`input`/`print` dialogs) into
   `fcp/server.py`, `fcp/client.py`, `fcp/transfer.py`, `fcp/protocol.py`,
   `fcp/users.py`. UI lives only in `fcp/tui.py` / `fcp.py`. The server gets its
@@ -35,6 +37,7 @@ fcp/transfer.py   sliding-window UDP sender + ChunkAssembler (order + SHA-256)
 fcp/protocol.py   packet codec (magic FCP1, CRC32), chunking, hashing
 fcp/users.py      UserStore: salted sha256(password) hashes in users.json
 tests/            unittest suite incl. loopback end-to-end tests
+clients/qt6/       PySide6 desktop app (Linux): Server tab + Client tab, reuses fcp/
 ```
 
 ## Common tasks

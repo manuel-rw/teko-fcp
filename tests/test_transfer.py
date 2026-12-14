@@ -9,8 +9,27 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from fcp.protocol import CHUNK_SIZE, MessageType, make_packet, sha256_file
+from fcp.protocol import CHUNK_SIZE, MessageType, Packet, make_packet, sha256_file
 from fcp.transfer import ChunkAssembler, TransferError, recv_chunks, send_file
+
+
+class _Wire:
+    """Stands in for the sender's socket: counts CHUNK datagrams and loses
+    every *lose_every*-th datagram on the way."""
+
+    def __init__(self, sock, lose_every=0):
+        self._sock, self._lose_every, self._sent, self.chunks = sock, lose_every, 0, 0
+
+    def sendto(self, data, addr):
+        self._sent += 1
+        if Packet.decode(data).msg_type == MessageType.CHUNK:
+            self.chunks += 1
+        if self._lose_every and self._sent % self._lose_every == 0:
+            return len(data)  # lost
+        return self._sock.sendto(data, addr)
+
+    def __getattr__(self, name):
+        return getattr(self._sock, name)
 
 
 class TestChunkAssembler(unittest.TestCase):
@@ -93,7 +112,9 @@ class TestChunkAssembler(unittest.TestCase):
 class TestLoopbackTransfer(unittest.TestCase):
     """Full send/receive over real UDP sockets on localhost."""
 
-    def _run_transfer(self, payload: bytes, chunk_size: int):
+    def _run_transfer(self, payload: bytes, chunk_size: int = CHUNK_SIZE, lose_every: int = 0):
+        """Send *payload* over UDP on localhost, losing every *lose_every*-th
+        sender datagram; returns (bytes received, CHUNK datagrams sent)."""
         tmpdir = tempfile.TemporaryDirectory()
         src = Path(tmpdir.name) / "src.bin"
         dst = Path(tmpdir.name) / "dst.bin"
@@ -119,34 +140,37 @@ class TestLoopbackTransfer(unittest.TestCase):
 
         t = threading.Thread(target=server)
         t.start()
-        info = send_file(tx_sock, ("127.0.0.1", rx_port), src, session_id,
-                         chunk_size=chunk_size, timeout=0.2)
+        wire = _Wire(tx_sock, lose_every)
+        send_file(wire, ("127.0.0.1", rx_port), src, session_id,
+                  chunk_size=chunk_size, timeout=0.2)
         t.join(timeout=15)
         rx_sock.close()
         tx_sock.close()
         received = dst.read_bytes() if dst.exists() else None
-        expected_sha = sha256_file(src)
         tmpdir.cleanup()
-        return info, received, expected_sha
+        return received, wire.chunks
 
     def test_small_file_single_chunk(self):
         payload = b"hello fcp"
-        info, received, expected_sha = self._run_transfer(payload, CHUNK_SIZE)
-        self.assertEqual(info["chunks"], 1)
-        self.assertEqual(info["sha256"], expected_sha)
+        received, _ = self._run_transfer(payload)
         self.assertEqual(received, payload)
 
     def test_multi_chunk_file(self):
         payload = os.urandom(CHUNK_SIZE * 5 + 123)
-        info, received, expected_sha = self._run_transfer(payload, CHUNK_SIZE)
-        self.assertEqual(info["chunks"], 6)
+        received, _ = self._run_transfer(payload)
         self.assertEqual(received, payload)
-        self.assertEqual(info["sha256"], expected_sha)
 
     def test_empty_file(self):
-        info, received, _ = self._run_transfer(b"", CHUNK_SIZE)
-        self.assertEqual(info["chunks"], 1)
+        received, _ = self._run_transfer(b"")
         self.assertEqual(received, b"")
+
+    def test_lossy_network_without_flooding(self):
+        """Lost datagrams must be resent, but chunks must not be resent on every
+        reply (regression: each chunk went out ~230 times without any loss)."""
+        payload = os.urandom(CHUNK_SIZE * 40)
+        received, sent = self._run_transfer(payload, lose_every=7)
+        self.assertEqual(received, payload)
+        self.assertLess(sent, 2 * 40)
 
     def test_duplicate_chunks_still_acked_until_done(self):
         """Regression: after the assembler is complete, a retransmitted

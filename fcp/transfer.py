@@ -50,7 +50,9 @@ def send_file(
 ) -> dict:
     """Send *path* to *addr* over the connected UDP socket *sock*.
 
-    *progress*, if given, is called as ``progress(sent_chunks, total_chunks)``.
+    Each chunk is sent once and resent only when its ACK is overdue.
+    *progress*, if given, is called as ``progress(acked_chunks, total_chunks)``
+    each time another percent of the chunks is acknowledged.
     Returns a dict with name, size, sha256 and chunk count of the sent file.
     Raises :class:`SendCancelled` if the receiver rejects the transfer and
     :class:`TransferError` if chunks cannot be delivered reliably.
@@ -65,22 +67,20 @@ def send_file(
     chunks = list(chunk_file(path, chunk_size))
     if not chunks:
         chunks = [(0, b"")]  # empty file travels as a single empty chunk
-    acked: set[int] = set()
-    retries = 0
+    base = 0                        # every chunk below base is acknowledged
+    acked: set[int] = set()         # acknowledged chunks above base
+    sent_at: dict[int, float] = {}  # when each chunk in the window was last sent
+    retries, shown = 0, -1
 
-    while len(acked) < total:
-        # (Re)send every unacked chunk inside the window that starts at the
-        # lowest unacknowledged sequence number.
-        base = min(s for s in range(total) if s not in acked)
-        window = [s for s in range(base, min(base + window_size, total))
-                  if s not in acked]
-        for seq in window:
-            pkt = make_packet(MessageType.CHUNK, chunks[seq][1], session_id=session_id,
-                              seq=seq, total=total)
-            sock.sendto(pkt.encode(), addr)
-
-        if progress:
-            progress(len(acked), total)
+    while base < total:
+        now = time.monotonic()
+        for seq in range(base, min(base + window_size, total)):
+            # send each chunk once; resend only when its ACK is overdue
+            if seq not in acked and (seq not in sent_at or now - sent_at[seq] >= timeout):
+                pkt = make_packet(MessageType.CHUNK, chunks[seq][1], session_id=session_id,
+                                  seq=seq, total=total)
+                sock.sendto(pkt.encode(), addr)
+                sent_at[seq] = now
 
         sock.settimeout(timeout)
         try:
@@ -91,7 +91,7 @@ def send_file(
             if retries > max_retries:
                 raise TransferError(
                     f"receiver not responding after {max_retries} retries "
-                    f"({len(acked)}/{total} chunks acked)"
+                    f"({base + len(acked)}/{total} chunks acked)"
                 )
             continue
         except ValueError:
@@ -101,10 +101,18 @@ def send_file(
             raise SendCancelled(pkt.payload.decode(errors="replace"))
         if pkt.msg_type == MessageType.ERROR:
             raise TransferError(pkt.payload.decode(errors="replace"))
-        if pkt.msg_type == MessageType.CHUNK_ACK and pkt.session_id == session_id:
-            if pkt.seq not in acked:
-                acked.add(pkt.seq)
-                retries = 0
+        if (pkt.msg_type == MessageType.CHUNK_ACK and pkt.session_id == session_id
+                and base <= pkt.seq < total and pkt.seq not in acked):
+            acked.add(pkt.seq)
+            retries = 0
+            while base in acked:  # slide the window, forget what is behind it
+                acked.discard(base)
+                sent_at.pop(base, None)
+                base += 1
+            pct = (base + len(acked)) * 100 // total
+            if progress and pct != shown:  # at most ~100 calls, even for huge files
+                shown = pct
+                progress(base + len(acked), total)
 
     # All chunks acknowledged: announce completion and wait for the final
     # verdict.  Stale duplicate ACKs may still be queued in the socket, so

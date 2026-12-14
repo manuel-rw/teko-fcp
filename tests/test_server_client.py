@@ -349,7 +349,7 @@ class TestServerClientEndToEnd(unittest.TestCase):
         raw.close()
 
     def test_user_added_elsewhere_can_log_in_without_restart(self):
-        """Regression: the Qt/GTK 'Add user...' dialogs and `fcp.py --add-user`
+        """Regression: the GTK 'Add user...' dialog and `fcp.py --add-user`
         in another terminal write users.json through their own UserStore; the
         running server kept its stale copy and said 'invalid credentials'."""
         UserStore(self.users.path).add_user("alice", "pw")

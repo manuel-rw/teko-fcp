@@ -162,4 +162,6 @@ python -m unittest discover -s tests -v
 Covers the packet codec (roundtrip, corruption detection), chunking, hashing,
 out-of-order reassembly, SHA-256 mismatch rejection, and full loopback transfers
 (server library + client library over real UDP sockets), plus auth success/failure
-and approved/rejected offers.
+and approved/rejected offers, transfers over a lossy link, lost control replies,
+login replay and session expiry. The GTK client has its own headless smoke test,
+see [`clients/gtk`](clients/gtk/README.md).

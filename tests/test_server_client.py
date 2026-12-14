@@ -244,6 +244,34 @@ class TestServerClientEndToEnd(unittest.TestCase):
                 self.assertEqual(self._offer_reply(name), MessageType.FILE_REJECT)
         self.assertEqual(self.offers, [])
 
+    def test_lost_reply_is_recovered_by_resending(self):
+        """Regression: login and listing sent their request once, so one lost
+        packet meant 'peer did not answer in time'."""
+        client = FCPClient("127.0.0.1", self.port, timeout=0.3)
+        client.authenticate("demo", "demo123")
+        reply = self.server._reply
+
+        def lose_first_listing(addr, pkt):
+            if pkt.msg_type == MessageType.LIST_RESP and not hasattr(self, "lost"):
+                self.lost = pkt
+                return
+            reply(addr, pkt)
+
+        self.server._reply = lose_first_listing
+        self.assertEqual(client.list_files(), [{"name": "hello.txt", "size": 8}])
+        client.close()
+
+    @unittest.skipUnless(os.name == "nt", "only Windows reports a closed UDP port")
+    def test_offer_to_stopped_server_fails_fast(self):
+        self.client.authenticate("demo", "demo123")
+        self.server.stop()
+        src = Path(self.tmp.name) / "late.txt"
+        src.write_bytes(b"x")
+        start = time.monotonic()
+        with self.assertRaisesRegex(ClientError, "nothing is listening"):
+            self.client.offer_file(src, approve_timeout=5)
+        self.assertLess(time.monotonic() - start, 2)
+
     def test_wrong_password_rejected(self):
         with self.assertRaises(ClientError):
             self.client.authenticate("demo", "nope")

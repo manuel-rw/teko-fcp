@@ -73,21 +73,24 @@ class FCPClient:
         finally:
             self._sock.setblocking(True)
 
-    def _request(self, pkt: Packet, expect: tuple[MessageType, ...]) -> Packet:
-        """Send a control packet and wait for a reply of an expected type,
-        skipping stale/unrelated packets still queued in the socket."""
+    def _request(self, pkt: Packet, expect: tuple[MessageType, ...],
+                 wait: Optional[float] = None) -> Packet:
+        """Send a control packet and wait up to *wait* seconds for a reply of an
+        expected type, skipping stale/unrelated packets. UDP may lose the request
+        or the reply, so the request is re-sent every ``timeout`` seconds."""
         self.connect()
         assert self._sock is not None
         self._drain()
-        deadline = time.monotonic() + max(self.timeout * 20, 5.0)
-        self._sock.sendto(pkt.encode(), (self.host, self.port))
-        while time.monotonic() < deadline:
-            self._sock.settimeout(max(deadline - time.monotonic(), 0.05))
+        deadline = time.monotonic() + (wait or max(self.timeout * 20, 5.0))
+        while (remaining := deadline - time.monotonic()) > 0:
+            self._sock.sendto(pkt.encode(), (self.host, self.port))
+            self._sock.settimeout(min(self.timeout, remaining))
             try:
-                data, _ = self._sock.recvfrom(65535)
-                reply = Packet.decode(data)
-            except (socket.timeout, ValueError, OSError):
+                reply = Packet.decode(self._sock.recvfrom(65535)[0])
+            except (socket.timeout, ValueError):
                 continue
+            except ConnectionResetError:  # Windows reports a closed port this way
+                raise ClientError(f"nothing is listening on {self.host}:{self.port}") from None
             if reply.msg_type in expect:
                 return reply
         raise ClientError("peer did not answer in time")
@@ -117,8 +120,7 @@ class FCPClient:
             raise ClientError(f"unexpected reply: {reply.msg_type.name}")
         return json.loads(reply.payload.decode("utf-8"))
 
-    def offer_file(self, path: str | Path, approve_timeout: float = 300.0,
-                   retries: int = 10) -> dict:
+    def offer_file(self, path: str | Path, approve_timeout: float = 300.0) -> dict:
         """Announce a file to the peer; returns the offer dict on acceptance.
 
         Waiting for FILE_ACCEPT can take arbitrarily long because the
@@ -127,8 +129,6 @@ class FCPClient:
         """
         if not self.session_id:
             raise ClientError("not authenticated")
-        self.connect()
-        assert self._sock is not None
         path = Path(path)
         offer = {
             "id": secrets.token_hex(8),  # tells re-sent copies apart from a new offer
@@ -137,27 +137,14 @@ class FCPClient:
             "sha256": sha256_file(path),
             "chunks": count_chunks(path, CHUNK_SIZE),
         }
-        pkt = make_packet(MessageType.FILE_OFFER, json.dumps(offer).encode("utf-8"),
-                          session_id=self.session_id)
-        self._drain()
-        deadline = time.monotonic() + approve_timeout
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise ClientError("peer did not answer the file offer in time")
-            self._sock.sendto(pkt.encode(), (self.host, self.port))
-            self._sock.settimeout(min(self.timeout, remaining))
-            try:
-                data, _ = self._sock.recvfrom(65535)
-                reply = Packet.decode(data)
-            except (socket.timeout, ValueError):
-                continue  # resend: the receiver may still be showing the dialog
-            if reply.msg_type == MessageType.FILE_REJECT:
-                raise ClientError("transfer rejected: "
-                                  + reply.payload.decode(errors="replace"))
-            if reply.msg_type == MessageType.FILE_ACCEPT:
-                return offer
-            # stale/unrelated packet left in the buffer: keep waiting
+        reply = self._request(make_packet(MessageType.FILE_OFFER,
+                                          json.dumps(offer).encode("utf-8"),
+                                          session_id=self.session_id),
+                              (MessageType.FILE_ACCEPT, MessageType.FILE_REJECT),
+                              approve_timeout)
+        if reply.msg_type == MessageType.FILE_REJECT:
+            raise ClientError("transfer rejected: " + reply.payload.decode(errors="replace"))
+        return offer
 
     def send_file(self, path: str | Path, progress=None,
                   window_size: int = DEFAULT_WINDOW_SIZE) -> dict:

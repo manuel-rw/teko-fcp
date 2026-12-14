@@ -129,6 +129,8 @@ class FCPServer:
                 data, addr = sock.recvfrom(65535)
             except socket.timeout:
                 continue
+            except ConnectionResetError:
+                continue  # Windows: an earlier reply hit a closed port; not our socket's fault
             except OSError:
                 break
             try:

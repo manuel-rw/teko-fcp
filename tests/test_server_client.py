@@ -1,4 +1,6 @@
+import json
 import os
+import socket
 import sys
 import tempfile
 import time
@@ -8,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from fcp.client import ClientError, FCPClient
-from fcp.protocol import MessageType
+from fcp.protocol import MessageType, make_packet
 from fcp.server import FCPServer
 from fcp.users import UserStore, hash_password
 
@@ -120,6 +122,21 @@ class TestServerClientEndToEnd(unittest.TestCase):
         reply = Packet.decode(raw.recvfrom(65535)[0])
         self.assertEqual(reply.msg_type, MessageType.DONE_ACK)
         raw.close()
+
+    def test_server_survives_client_that_left(self):
+        """Regression (Windows): a reply to an already closed port made the
+        next recvfrom raise ConnectionResetError, and the listener quit."""
+        self.server.approve = lambda offer, user: time.sleep(0.3) or False
+        self.client.authenticate("demo", "demo123")
+        gone = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        offer = {"id": "1", "name": "a.txt", "size": 1, "sha256": "0" * 64, "chunks": 1}
+        gone.sendto(make_packet(MessageType.FILE_OFFER, json.dumps(offer).encode(),
+                                session_id=self.client.session_id).encode(),
+                    ("127.0.0.1", self.port))
+        gone.close()  # Host A quits while Host B is still deciding
+        time.sleep(0.6)
+        self.assertTrue(self.server.running)
+        self.assertEqual(self.client.list_files(), [{"name": "hello.txt", "size": 8}])
 
     def test_wrong_password_rejected(self):
         with self.assertRaises(ClientError):

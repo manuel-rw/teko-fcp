@@ -1,18 +1,18 @@
-"""Main window: one Qt6 desktop app serving both Host A and Host B.
+"""Main window: Qt6 desktop app for Host A (multiple server tabs) with the
+Host B server auto-started in the background.
 
-Top tabs: the local server (Host B, auto-started on launch) followed by one
-tab per connected remote server; a permanent "+" tab opens more connections.
-The server state is shown as a permanent indicator bottom right in the status
-bar.
+Top tabs: one per connected remote server plus a permanent "+" tab to open
+more.  The bottom-right status button shows "Server: ON :port / OFF" and
+opens the server dialog when clicked.
 """
 
 from __future__ import annotations
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QLabel, QMainWindow, QTabWidget, QWidget
+from PySide6.QtWidgets import QMainWindow, QPushButton, QTabWidget, QWidget
 
 from connection_tab import NewServerTab, ServerConnectionTab
-from server_tab import ServerTab
+from server_dialog import ServerDialog
 from theme import GREEN, RED
 
 
@@ -23,21 +23,29 @@ class MainWindow(QMainWindow):
         self.resize(780, 600)
 
         self.tabs = QTabWidget()
-        self.server_tab = ServerTab()
-        self.tabs.addTab(self.server_tab, "Server (Host B)")
         self._plus_tab = NewServerTab(on_new=self.add_connection)
         self.tabs.addTab(self._plus_tab, "+")
         self.setCentralWidget(self.tabs)
 
-        # bottom-right server status indicator in the status bar
+        # bottom-right server status button: opens the server dialog
+        self.server_dialog = ServerDialog(self)
         self.statusBar().showMessage("ready")
-        self.server_status = QLabel("Server: OFF")
-        self.server_status.setStyleSheet(f"color: {RED}; font-weight: 600; padding-right: 10px;")
-        self.statusBar().addPermanentWidget(self.server_status)
-        self.server_tab.server_state_changed.connect(self._update_server_status)
+        self.server_status_btn = QPushButton("Server: OFF")
+        self.server_status_btn.setStyleSheet(
+            f"color: {RED}; font-weight: 600; padding: 2px 10px;")
+        self.server_status_btn.setFlat(True)
+        self.server_status_btn.setToolTip("Open the FCP server dialog (Host B)")
+        self.server_status_btn.clicked.connect(self.open_server_dialog)
+        self.statusBar().addPermanentWidget(self.server_status_btn)
+        self.server_dialog.server_state_changed.connect(self._update_server_status)
 
         # auto-start the server once the event loop is running
-        QTimer.singleShot(0, self.server_tab.auto_start)
+        QTimer.singleShot(0, self.server_dialog.auto_start)
+
+    def open_server_dialog(self) -> None:
+        self.server_dialog.show()
+        self.server_dialog.raise_()
+        self.server_dialog.activateWindow()
 
     def add_connection(self) -> None:
         """Open a new tab to connect to another server."""
@@ -54,11 +62,13 @@ class MainWindow(QMainWindow):
 
     def _update_server_status(self, running: bool, desc: str) -> None:
         color = GREEN if running else RED
-        self.server_status.setText(f"Server: {desc}")
-        self.server_status.setStyleSheet(f"color: {color}; font-weight: 600; padding-right: 10px;")
+        self.server_status_btn.setText(f"Server: {desc}")
+        self.server_status_btn.setStyleSheet(
+            f"color: {color}; font-weight: 600; padding: 2px 10px;")
 
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt naming)
-        self.server_tab.stop_server()
+        self.server_dialog.stop_server()
+        self.server_dialog.close()
         for i in range(self.tabs.count()):
             w = self.tabs.widget(i)
             if isinstance(w, ServerConnectionTab):

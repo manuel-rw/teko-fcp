@@ -1,38 +1,44 @@
-"""Server tab (Host B role): run the FCP server library and approve offers."""
+"""Server dialog (Host B role): opened by clicking the "Server ON/OFF"
+status button in the bottom right of the main window.
+
+Runs the FCP server library; incoming transfer offers are approved in a
+QMessageBox dialog via QtApprovalBridge.
+"""
 
 from __future__ import annotations
 
 import queue
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, Signal, QTimer
+from PySide6.QtCore import Signal, QTimer
 from PySide6.QtWidgets import (
-    QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QInputDialog, QLineEdit,
-    QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget,
+    QDialog, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QInputDialog,
+    QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout,
 )
 
 from fcp.server import FCPServer
 from fcp.users import UserStore
 
 from bridge import QtApprovalBridge
-from theme import GREEN, RED
 
 DEFAULT_PORT = 5000
 
 
-class ServerTab(QWidget):
+class ServerDialog(QDialog):
     # emitted whenever the server starts/stops: (running, "ON :5000" / "OFF")
     server_state_changed = Signal(bool, str)
 
-    def __init__(self, parent: QWidget | None = None):
+    def __init__(self, parent=None):
         super().__init__(parent)
+        self.setWindowTitle("FCP Server (Host B)")
+        self.resize(560, 480)
         self.server: FCPServer | None = None
         self.bridge = QtApprovalBridge(self)
         self._log_timer = QTimer(self)
         self._log_timer.setInterval(100)
         self._log_timer.timeout.connect(self._drain_events)
 
-        box = QGroupBox("Server (Host B)")
+        box = QGroupBox("Server settings")
         form = QFormLayout()
         self.port = QSpinBox()
         self.port.setRange(1024, 65535)
@@ -151,7 +157,8 @@ class ServerTab(QWidget):
         name, ok = QInputDialog.getText(self, "Add user", "Username:")
         if not ok or not name.strip():
             return
-        pw, ok = QInputDialog.getText(self, "Add user", "Password:", echo=QLineEdit.EchoMode.Password)
+        pw, ok = QInputDialog.getText(self, "Add user", "Password:",
+                                      echo=QLineEdit.EchoMode.Password)
         if not ok or not pw:
             return
         users = UserStore(self.users_file.text())
@@ -161,7 +168,3 @@ class ServerTab(QWidget):
             QMessageBox.warning(self, "FCP", str(exc))
             return
         self._append_log(f"user {name.strip()!r} added to {self.users_file.text()}")
-
-    def closeEvent(self, event) -> None:  # noqa: N802 (Qt naming)
-        self.stop_server()
-        super().closeEvent(event)

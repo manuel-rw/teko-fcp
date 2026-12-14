@@ -1,10 +1,17 @@
-"""Adwaita / GNOME styling for the FCP Qt6 app.
+"""Adwaita / GNOME 50 styling for the FCP Qt6 app.
 
 Qt has no native Adwaita style, so we use the Fusion style with a QSS
-stylesheet modelled on libadwaita (GNOME): rounded 6-8 px corners, the
-#3584e4 accent blue, #fafafa window background (light) / #242424 (dark),
-subtle borders, and a headerbar-like status bar.  The variant is picked
-from the platform color scheme (light/dark).
+stylesheet whose colors come from the official libadwaita CSS variables
+(GNOME 50 era, https://gnome.pages.gitlab.gnome.org/libadwaita/doc/main/css-variables.html):
+
+  light: window #fafafb, view/card #ffffff, headerbar #ffffff, sidebar #ebebed,
+         fg rgb(0 0 6 / 80%), accent blue #3584e4, destructive #e01b24,
+         success #2ec27e, warning #e5a50a, borders rgb(0 0 6 / 7-12%)
+  dark:  window #222226, view #1d1d20, headerbar/sidebar #2e2e32, fg #ffffff,
+         accent #3584e4 (standalone #81d0ff), destructive #c01c28,
+         success #26a269, warning #cd9309
+
+The light/dark variant is picked from the platform color scheme.
 """
 
 from __future__ import annotations
@@ -18,16 +25,20 @@ GREEN = "#2ec27e"
 RED = "#e01b24"
 
 _LIGHT = {
-    "window": "#fafafa", "base": "#ffffff", "text": "#241f31",
-    "button": "#f6f5f4", "button_hover": "#ebebeb", "button_pressed": "#deddda",
-    "border": "#c7c6c4", "pane_border": "#d5d4d2", "disabled": "#9a9996",
-    "tab": "#ebebeb", "header": "#ebebeb", "statusbar": "#ebebeb",
+    "window": "#fafafb", "base": "#ffffff", "headerbar": "#ffffff",
+    "sidebar": "#ebebed", "text": "rgba(0, 0, 6, 0.8)",
+    "button": "#ffffff", "button_hover": "#f0f0f2", "button_pressed": "#e4e4e8",
+    "border": "rgba(0, 0, 6, 0.12)", "shade": "rgba(0, 0, 6, 0.07)",
+    "tab": "#ebebed", "header": "#f0f0f2", "disabled": "rgba(0, 0, 6, 0.4)",
+    "accent_text": "#1c71d8",
 }
 _DARK = {
-    "window": "#242424", "base": "#1e1e1e", "text": "#ffffff",
-    "button": "#383838", "button_hover": "#444444", "button_pressed": "#2e2e2e",
-    "border": "#4a4a4a", "pane_border": "#3d3d3d", "disabled": "#7a7a7a",
-    "tab": "#2e2e2e", "header": "#2e2e2e", "statusbar": "#2e2e2e",
+    "window": "#222226", "base": "#1d1d20", "headerbar": "#2e2e32",
+    "sidebar": "#2e2e32", "text": "#ffffff",
+    "button": "#2e2e32", "button_hover": "#3a3a3f", "button_pressed": "#26262a",
+    "border": "rgba(0, 0, 6, 0.36)", "shade": "rgba(0, 0, 6, 0.36)",
+    "tab": "#2e2e32", "header": "#2e2e32", "disabled": "rgba(255, 255, 255, 0.4)",
+    "accent_text": "#81d0ff",
 }
 
 
@@ -37,21 +48,24 @@ def _qss(c: dict[str, str]) -> str:
 QMainWindow, QDialog {{ background: {c['window']}; }}
 QWidget {{ background: transparent; }}
 QGroupBox {{
-    background: {c['base']}; border: 1px solid {c['pane_border']};
+    background: {c['base']}; border: 1px solid {c['border']};
     border-radius: 8px; margin-top: 14px; padding: 10px;
 }}
 QGroupBox::title {{
     subcontrol-origin: margin; subcontrol-position: top left;
-    left: 12px; padding: 0 4px; color: {ACCENT}; font-weight: 600;
+    left: 12px; padding: 0 4px; color: {c['accent_text']}; font-weight: 600;
 }}
 QTabWidget::pane {{
-    background: {c['base']}; border: 1px solid {c['pane_border']};
+    background: {c['base']}; border: 1px solid {c['border']};
     border-radius: 8px; top: -1px;
 }}
+QTabBar {{
+    background: {c['headerbar']}; border-bottom: 1px solid {c['shade']};
+}}
 QTabBar::tab {{
-    background: {c['tab']}; color: {c['text']}; padding: 8px 18px;
-    border: 1px solid {c['pane_border']}; border-bottom: none;
-    border-top-left-radius: 6px; border-top-right-radius: 6px; margin-right: 2px;
+    background: transparent; color: {c['text']}; padding: 8px 18px;
+    border: none; border-top-left-radius: 6px; border-top-right-radius: 6px;
+    margin-right: 2px;
 }}
 QTabBar::tab:selected {{ background: {c['base']}; font-weight: 600; }}
 QTabBar::tab:hover:!selected {{ background: {c['button_hover']}; }}
@@ -74,25 +88,31 @@ QLineEdit:focus, QSpinBox:focus, QPlainTextEdit:focus, QTableWidget:focus, QComb
 QLineEdit:disabled {{ color: {c['disabled']}; background: {c['button']}; }}
 QHeaderView::section {{
     background: {c['header']}; color: {c['text']}; border: none;
-    border-bottom: 1px solid {c['pane_border']}; padding: 6px; font-weight: 600;
+    border-bottom: 1px solid {c['border']}; padding: 6px; font-weight: 600;
 }}
-QTableWidget {{ gridline-color: {c['pane_border']}; }}
+QTableWidget {{ gridline-color: {c['shade']}; }}
 QProgressBar {{
     background: {c['base']}; border: 1px solid {c['border']};
     border-radius: 7px; text-align: center; height: 16px; color: {c['text']};
 }}
 QProgressBar::chunk {{ background: {ACCENT}; border-radius: 6px; }}
 QStatusBar {{
-    background: {c['statusbar']}; border-top: 1px solid {c['pane_border']};
+    background: {c['headerbar']}; border-top: 1px solid {c['shade']};
     color: {c['text']};
 }}
+QStatusBar QPushButton {{
+    background: transparent; border: none; border-radius: 6px;
+    padding: 2px 10px; font-weight: 600;
+}}
+QStatusBar QPushButton:hover {{ background: {c['button_hover']}; }}
 QLabel {{ background: transparent; }}
 QToolTip {{ background: {c['base']}; color: {c['text']}; border: 1px solid {c['border']}; }}
+QDialogButtonBox QPushButton {{ min-width: 80px; }}
 """
 
 
 def apply_adwaita(app: QApplication) -> None:
-    """Apply the Adwaita/GNOME look: Fusion style + palette + QSS."""
+    """Apply the Adwaita/GNOME 50 look: Fusion style + palette + QSS."""
     app.setStyle(QStyleFactory.create("Fusion"))
     dark = app.styleHints().colorScheme() == Qt.ColorScheme.Dark
     c = _DARK if dark else _LIGHT

@@ -40,16 +40,17 @@ def main() -> int:
     app = QApplication([])
     win = MainWindow()
     app.processEvents()  # let the auto-start (QTimer.singleShot) run
-    assert win.server_tab.server and win.server_tab.server.running, "auto-start failed"
-    assert win.server_status.text().startswith("Server: ON"), win.server_status.text()
+    sd = win.server_dialog
+    assert sd.server and sd.server.running, "auto-start failed"
+    assert win.server_status_btn.text().startswith("Server: ON"), win.server_status_btn.text()
 
-    # multi-server tabs: a "+" tab plus the server tab exist
-    assert win.tabs.count() == 2 and win.tabs.tabText(1) == "+"
+    # top tabs hold server connections only, plus the "+" tab
+    assert win.tabs.count() == 1 and win.tabs.tabText(0) == "+"
     win.add_connection()
-    assert win.tabs.count() == 3 and win.tabs.tabText(1) == "new server"
+    assert win.tabs.count() == 2 and win.tabs.tabText(0) == "new server"
 
     # reconfigure the auto-started server onto a free port with our fixtures
-    st = win.server_tab
+    st = win.server_dialog
     st.stop_server()
     import socket
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -62,7 +63,7 @@ def main() -> int:
     st.users_file.setText(str(users_file))
     st.start_server()
     assert st.server and st.server.running, "server did not start"
-    assert win.server_status.text() == f"Server: ON :{port}", win.server_status.text()
+    assert win.server_status_btn.text() == f"Server: ON :{port}", win.server_status_btn.text()
 
     client = FCPClient("127.0.0.1", port, timeout=2.0)
     assert client.authenticate("demo", "demo123") == "demo"

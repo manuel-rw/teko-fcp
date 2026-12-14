@@ -1,13 +1,16 @@
 # FCP Qt6 desktop client (Linux)
 
 A Python/PySide6 desktop app for the FCP protocol, styled in **Adwaita /
-GNOME** look (Fusion style + libadwaita-inspired QSS, light and dark variants).
+GNOME 50** look: Fusion style + a QSS built from the official libadwaita CSS
+variables ([css-variables](https://gnome.pages.gitlab.gnome.org/libadwaita/doc/main/css-variables.html)),
+with light and dark variants picked from the system color scheme.
 One app serves both roles:
 
-- The **server auto-starts** on launch; its state (`Server: ON :5000` / `OFF`)
-  is shown as a permanent indicator in the **bottom right** of the status
-  bar. Incoming transfers pop an approval dialog; received files go to
-  `~/Downloads` (configurable). The first tab is the local server (Host B).
+- The **server auto-starts** on launch. Its state is shown as a clickable
+  **`Server: ON :5000` / `OFF` button in the bottom right** of the status
+  bar — clicking it opens the **server dialog** (Host B: settings, start/stop,
+  add user, log). Incoming transfers pop an approval dialog; received files
+  go to `~/Downloads` (configurable).
 - **Multiple servers as tabs at the top**: the permanent `+` tab opens a new
   connection tab per remote server (`user@host:port`) — authenticate, list the
   remote host's files, send a file with a progress bar.

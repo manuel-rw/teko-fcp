@@ -13,7 +13,10 @@ One app serves both roles:
   go to `~/Downloads` (configurable).
 - **Multiple servers as tabs at the top**: the permanent `+` tab opens a new
   connection tab per remote server (`user@host:port`) — authenticate, list the
-  remote host's files, send a file with a progress bar.
+  remote host's files, send a file with a progress bar. Tabs are **closable**
+  (✕) and disconnect gracefully; a per-tab **Disconnect** button does the
+  same without closing the tab. Dark mode is detected from Qt's color scheme,
+  falling back to GNOME's `gsettings color-scheme`.
 
 The app reuses the core library from the repository root (`../../fcp`), so the
 protocol, checksums and transfer engine are identical to the terminal client.

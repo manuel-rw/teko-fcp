@@ -76,6 +76,10 @@ class FCPServer:
         self._stop = threading.Event()
         self._sessions: dict[int, str] = {}
         self._lock = threading.Lock()
+        # sessions with an in-progress or just-completed transfer, and the
+        # sha256 of the last completed offer per session (to ignore duplicates)
+        self._active_transfers: set[int] = set()
+        self._completed_offers: dict[int, str] = {}
 
     @property
     def running(self) -> bool:
@@ -139,6 +143,13 @@ class FCPServer:
             self._handle_list(pkt, addr)
         elif pkt.msg_type == MessageType.FILE_OFFER:
             self._handle_offer(pkt, addr)
+        elif pkt.msg_type == MessageType.TRANSFER_DONE:
+            # stale retransmit of TRANSFER_DONE: answer idempotently
+            self._reply(addr, make_packet(MessageType.DONE_ACK, b"",
+                                          session_id=pkt.session_id))
+        elif pkt.msg_type in (MessageType.CHUNK, MessageType.CHUNK_ACK,
+                              MessageType.DONE_ACK):
+            pass  # stale duplicate of a transfer-phase packet: ignore
         else:
             self._reply(addr, make_packet(MessageType.ERROR, b"unexpected message type"))
 
@@ -200,6 +211,10 @@ class FCPServer:
             self._reply(addr, make_packet(MessageType.FILE_REJECT, b"bad offer",
                                           session_id=pkt.session_id))
             return
+        with self._lock:
+            if (pkt.session_id in self._active_transfers
+                    or self._completed_offers.get(pkt.session_id) == offer["sha256"]):
+                return  # duplicate offer for an in-progress/just-finished transfer
 
         accepted = False
         try:
@@ -217,14 +232,22 @@ class FCPServer:
                   f"{offer['chunks']} chunks) from {user!r} approved")
         self._reply(addr, make_packet(MessageType.FILE_ACCEPT, b"",
                                        session_id=pkt.session_id))
+        with self._lock:
+            self._active_transfers.add(pkt.session_id)
         dest = self.download_dir / offer["name"]
         if dest.exists():
             dest = self.download_dir / f"{dest.stem}({new_session_id() & 0xffff}){dest.suffix}"
-        assembler = ChunkAssembler(total=offer["chunks"], sha256=offer["sha256"],
-                                   dest=dest)
-        final = recv_chunks(self._sock, addr, assembler, pkt.session_id,
-                            timeout=DEFAULT_TIMEOUT)
-        self._log(f"stored {final} ({final.stat().st_size} bytes, sha256 verified)")
+        try:
+            assembler = ChunkAssembler(total=offer["chunks"], sha256=offer["sha256"],
+                                       dest=dest)
+            final = recv_chunks(self._sock, addr, assembler, pkt.session_id,
+                                timeout=DEFAULT_TIMEOUT)
+            self._log(f"stored {final} ({final.stat().st_size} bytes, sha256 verified)")
+            with self._lock:
+                self._completed_offers[pkt.session_id] = offer["sha256"]
+        finally:
+            with self._lock:
+                self._active_transfers.discard(pkt.session_id)
 
     def _reply(self, addr: tuple[str, int], pkt: Packet) -> None:
         self._sock.sendto(pkt.encode(), addr)

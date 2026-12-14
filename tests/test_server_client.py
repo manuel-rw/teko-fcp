@@ -8,6 +8,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from fcp.client import ClientError, FCPClient
+from fcp.protocol import MessageType
 from fcp.server import FCPServer
 from fcp.users import UserStore, hash_password
 
@@ -89,6 +90,36 @@ class TestServerClientEndToEnd(unittest.TestCase):
         events = " ".join(self._drain_events())
         self.assertIn("authenticated", events)
         self.assertIn("sha256 verified", events)
+
+    def test_stale_packets_do_not_poison_client_requests(self):
+        """Leftover ERROR/garbage datagrams in the client socket buffer must
+        not break the next request (regression: 'List failed: ERROR')."""
+        import socket as sock_mod
+        from fcp.protocol import make_packet
+        self.client.authenticate("demo", "demo123")
+        raw = sock_mod.socket(sock_mod.AF_INET, sock_mod.SOCK_DGRAM)
+        client_port = self.client._sock.getsockname()[1]
+        raw.sendto(make_packet(MessageType.ERROR, b"unexpected message type").encode(),
+                   ("127.0.0.1", client_port))
+        raw.sendto(b"garbage-not-a-packet", ("127.0.0.1", client_port))
+        raw.close()
+        files = self.client.list_files()
+        self.assertEqual(files, [{"name": "hello.txt", "size": 8}])
+
+    def test_stale_transfer_done_answered_idempotently(self):
+        """A retransmitted TRANSFER_DONE must get DONE_ACK, not ERROR."""
+        import socket as sock_mod
+        from fcp.protocol import Packet, make_packet
+        self.client.authenticate("demo", "demo123")
+        raw = sock_mod.socket(sock_mod.AF_INET, sock_mod.SOCK_DGRAM)
+        raw.settimeout(2.0)
+        raw.bind(("127.0.0.1", 0))
+        raw.sendto(make_packet(MessageType.TRANSFER_DONE,
+                               session_id=self.client.session_id).encode(),
+                   ("127.0.0.1", self.port))
+        reply = Packet.decode(raw.recvfrom(65535)[0])
+        self.assertEqual(reply.msg_type, MessageType.DONE_ACK)
+        raw.close()
 
     def test_wrong_password_rejected(self):
         with self.assertRaises(ClientError):

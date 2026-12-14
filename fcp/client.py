@@ -59,17 +59,42 @@ class FCPClient:
         self.session_id = 0
         self.username = None
 
-    def _request(self, pkt: Packet) -> Packet:
-        """Send a control packet and wait for the matching reply."""
+    def _drain(self) -> None:
+        """Discard stale datagrams left in the socket buffer by earlier
+        exchanges (e.g. ERROR replies to retransmitted packets)."""
+        assert self._sock is not None
+        self._sock.setblocking(False)
+        try:
+            while True:
+                self._sock.recvfrom(65535)
+        except (BlockingIOError, OSError):
+            pass
+        finally:
+            self._sock.setblocking(True)
+
+    def _request(self, pkt: Packet, expect: tuple[MessageType, ...]) -> Packet:
+        """Send a control packet and wait for a reply of an expected type,
+        skipping stale/unrelated packets still queued in the socket."""
         self.connect()
         assert self._sock is not None
+        self._drain()
+        deadline = time.monotonic() + max(self.timeout * 20, 5.0)
         self._sock.sendto(pkt.encode(), (self.host, self.port))
-        data, _ = self._sock.recvfrom(65535)
-        return Packet.decode(data)
+        while time.monotonic() < deadline:
+            self._sock.settimeout(max(deadline - time.monotonic(), 0.05))
+            try:
+                data, _ = self._sock.recvfrom(65535)
+                reply = Packet.decode(data)
+            except (socket.timeout, ValueError, OSError):
+                continue
+            if reply.msg_type in expect:
+                return reply
+        raise ClientError("peer did not answer in time")
 
     def authenticate(self, username: str, password: str) -> str:
         reply = self._request(make_packet(MessageType.AUTH,
-                                          client_auth_payload(username, password)))
+                                          client_auth_payload(username, password)),
+                              (MessageType.AUTH_OK, MessageType.AUTH_FAIL))
         if reply.msg_type == MessageType.AUTH_FAIL:
             raise ClientError(reply.payload.decode(errors="replace"))
         if reply.msg_type != MessageType.AUTH_OK:
@@ -82,7 +107,8 @@ class FCPClient:
         if not self.session_id:
             raise ClientError("not authenticated")
         reply = self._request(make_packet(MessageType.LIST_REQ, b"",
-                                         session_id=self.session_id))
+                                         session_id=self.session_id),
+                              (MessageType.LIST_RESP, MessageType.AUTH_FAIL))
         if reply.msg_type == MessageType.AUTH_FAIL:
             self.session_id = 0
             raise ClientError("session expired, authenticate again")
@@ -111,29 +137,25 @@ class FCPClient:
         }
         pkt = make_packet(MessageType.FILE_OFFER, json.dumps(offer).encode("utf-8"),
                           session_id=self.session_id)
+        self._drain()
         deadline = time.monotonic() + approve_timeout
-        attempt = 0
         while True:
             remaining = deadline - time.monotonic()
-            if remaining <= 0 or attempt >= retries:
+            if remaining <= 0:
                 raise ClientError("peer did not answer the file offer in time")
             self._sock.sendto(pkt.encode(), (self.host, self.port))
             self._sock.settimeout(min(self.timeout, remaining))
             try:
                 data, _ = self._sock.recvfrom(65535)
                 reply = Packet.decode(data)
-            except socket.timeout:
-                attempt += 1
-                continue
-            except ValueError:
-                attempt += 1
-                continue
+            except (socket.timeout, ValueError):
+                continue  # resend: the receiver may still be showing the dialog
             if reply.msg_type == MessageType.FILE_REJECT:
                 raise ClientError("transfer rejected: "
                                   + reply.payload.decode(errors="replace"))
-            if reply.msg_type != MessageType.FILE_ACCEPT:
-                raise ClientError(f"unexpected reply: {reply.msg_type.name}")
-            return offer
+            if reply.msg_type == MessageType.FILE_ACCEPT:
+                return offer
+            # stale/unrelated packet left in the buffer: keep waiting
 
     def send_file(self, path: str | Path, progress=None,
                   window_size: int = DEFAULT_WINDOW_SIZE) -> dict:

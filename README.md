@@ -53,6 +53,22 @@ cd clients/gtk
 python3 fcp_gtk.py
 ```
 
+## Android client (Kivy + KivyMD, Material 3 Expressive)
+
+The Python-based Android app in [`clients/android`](clients/android/README.md)
+uses **Kivy + KivyMD 2.0** (Material 3 with wallpaper dynamic colors) and can
+be packaged into an APK with buildozer. Same roles as the GTK client: the
+server auto-starts and is managed from the bottom navigation bar (incoming
+transfers are approved in a Material dialog), remote servers open as tabs via
+the `+` button (connect, list, send with progress):
+
+```bash
+pip install kivy kivymd
+cd clients/android
+python3 fcp_android.py          # desktop dev run
+./build_apk.sh                  # build + deploy the APK (buildozer)
+```
+
 ## How it works
 
 ### Packet format

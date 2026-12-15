@@ -10,6 +10,8 @@ only UI implementation.
 - **Stdlib only for the core.** `fcp/` and `fcp.py` use no third-party packages and
   must run on Windows and Linux. The GTK desktop client in `clients/gtk/` uses
   system packages (python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1), no pip dependency.
+  The Android client in `clients/android/` uses pip packages (kivy, kivymd) and
+  keeps its UI-free, headless-testable core in `app_core.py` (no kivy imports).
 - **Library vs. CLI:** never put UI code (`input`/`print` dialogs) into
   `fcp/server.py`, `fcp/client.py`, `fcp/transfer.py`, `fcp/protocol.py`,
   `fcp/users.py`. UI lives only in `fcp/tui.py` / `fcp.py`. The server gets its
@@ -38,6 +40,7 @@ fcp/protocol.py   packet codec (magic FCP1, CRC32), chunking, hashing
 fcp/users.py      UserStore: salted sha256(password) hashes in users.json
 tests/            unittest suite incl. loopback end-to-end tests
 clients/gtk/       GTK4 + libadwaita desktop app (Linux/GNOME): Server dialog + closable client tabs, reuses fcp/
+clients/android/   Kivy + KivyMD 2.0 (Material 3 Expressive) Android app: app_core.py (UI-free, headless-tested) + fcp_android.py UI; buildozer.spec for the APK
 ```
 
 ## Common tasks
